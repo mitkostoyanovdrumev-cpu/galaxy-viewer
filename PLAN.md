@@ -15,8 +15,8 @@ Work through these milestones in order. After each one, stop, tell me how to tes
 Done when: a Galaxy Viewer icon in the left ribbon opens a new tab that is completely black.
 
 ## Milestone 1: Read the vault
-- [ ] Collect every note, its top-level folder and the links between notes, using Obsidian's API.
-- [ ] Show the totals as small text in a corner, for example "105 notes · 6 orbits · 358 links".
+- [x] Collect every note, its top-level folder and the links between notes, using Obsidian's API.
+- [x] Show the totals as small text in a corner, for example "105 notes · 6 orbits · 358 links".
 
 Done when: the totals match my vault.
 

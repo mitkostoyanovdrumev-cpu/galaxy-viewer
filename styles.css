@@ -5,7 +5,21 @@
 
 /* The galaxy tab's drawing area: black, edge to edge, no padding, no scrollbars. */
 .workspace-leaf-content[data-type='galaxy-viewer'] .view-content.galaxy-viewer-space {
+	position: relative;
 	padding: 0;
 	overflow: hidden;
 	background-color: #000;
+}
+
+/* The vault's totals: small, dim monospace text in the top-left corner. */
+.galaxy-viewer-totals {
+	position: absolute;
+	top: 12px;
+	left: 14px;
+	font-family: var(--font-monospace);
+	font-size: 11px;
+	letter-spacing: 0.06em;
+	color: rgba(255, 255, 255, 0.5);
+	pointer-events: none;
+	user-select: none;
 }

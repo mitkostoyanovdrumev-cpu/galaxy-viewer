@@ -8,6 +8,7 @@ export default defineConfig(
 		'dist',
 		'esbuild.config.mjs',
 		'version-bump.mjs',
+		'scripts',
 		'versions.json',
 		'main.js',
 		'package.json',
@@ -29,4 +30,11 @@ export default defineConfig(
 		},
 	},
 	...obsidianmd.configs.recommended,
+	{
+		files: ['**/*.test.ts'],
+		rules: {
+			// node:test's test() returns a promise that the test runner waits for itself.
+			'@typescript-eslint/no-floating-promises': 'off',
+		},
+	},
 );
