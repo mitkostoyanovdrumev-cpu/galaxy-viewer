@@ -1,0 +1,9 @@
+{
+	"id": "galaxy-viewer",
+	"name": "Galaxy Viewer",
+	"version": "0.1.0",
+	"minAppVersion": "1.7.2",
+	"description": "See your vault as a 3D galaxy: notes are stars, folders are orbits and links are lines.",
+	"author": "Mitko",
+	"isDesktopOnly": true
+}

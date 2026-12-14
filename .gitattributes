@@ -1,0 +1,2 @@
+# Keep line endings as LF (as .editorconfig asks), also on Windows.
+* text=auto eol=lf

@@ -1,0 +1,11 @@
+/*
+ * Galaxy Viewer styles. Every class name starts with "galaxy-viewer-" so it
+ * can't clash with Obsidian, themes or other plugins.
+ */
+
+/* The galaxy tab's drawing area: black, edge to edge, no padding, no scrollbars. */
+.workspace-leaf-content[data-type='galaxy-viewer'] .view-content.galaxy-viewer-space {
+	padding: 0;
+	overflow: hidden;
+	background-color: #000;
+}
