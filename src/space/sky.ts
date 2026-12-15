@@ -18,13 +18,13 @@ import {
 	type IUniform,
 	type WebGLRenderer,
 } from 'three';
-import { makeStarfield } from './starfield';
+import { BAND, makeDistantGalaxies, makeStarfield } from './starfield';
 
 /** How bright the nebula clouds get at their thickest (0 to 1). Keep it faint. */
 const NEBULA_STRENGTH = 0.17;
 
 /** The nebula is painted once, on six squares this many pixels wide. */
-const NEBULA_PIXELS = 768;
+const NEBULA_PIXELS = 1024;
 
 /** The sphere the nebula is painted on. It follows the camera, so it always looks infinitely far. */
 export const NEBULA_RADIUS = 5000;
@@ -39,16 +39,20 @@ export function createStars(
 	geometry.setAttribute('position', new BufferAttribute(data.positions, 3));
 	geometry.setAttribute('aSize', new BufferAttribute(data.sizes, 1));
 	geometry.setAttribute('aBrightness', new BufferAttribute(data.brightness, 1));
+	geometry.setAttribute('aColor', new BufferAttribute(data.colors, 3));
 
 	const material = new ShaderMaterial({
 		uniforms: { uPixelRatio: { value: pixelRatio }, uBrightness: brightness },
 		vertexShader: /* glsl */ `
 			attribute float aSize;
 			attribute float aBrightness;
+			attribute vec3 aColor;
 			uniform float uPixelRatio;
 			varying float vBrightness;
+			varying vec3 vColor;
 			void main() {
 				vBrightness = aBrightness;
+				vColor = aColor;
 				gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 				gl_PointSize = aSize * uPixelRatio;
 			}
@@ -56,12 +60,13 @@ export function createStars(
 		fragmentShader: /* glsl */ `
 			uniform float uBrightness;
 			varying float vBrightness;
+			varying vec3 vColor;
 			void main() {
 				// A bright core with a soft glow fading to nothing at the edge: a round dot.
 				float fromCenter = length(gl_PointCoord - 0.5) * 2.0;
 				float glow = 1.0 - smoothstep(0.0, 1.0, fromCenter);
 				float core = 1.0 - smoothstep(0.0, 0.4, fromCenter);
-				gl_FragColor = vec4(vec3(1.0), vBrightness * min(1.0, 0.55 * glow + 0.8 * core) * uBrightness);
+				gl_FragColor = vec4(mix(vColor, vec3(1.0), core * 0.35), vBrightness * min(1.0, 0.55 * glow + 0.8 * core) * uBrightness);
 			}
 		`,
 		transparent: true,
@@ -69,10 +74,65 @@ export function createStars(
 		blending: AdditiveBlending,
 	});
 
-	return new Points(geometry, material);
+	const stars = new Points(geometry, material);
+	stars.renderOrder = -2;
+	return stars;
 }
 
-/** Faint grey clouds on a huge sphere around the camera. */
+/** A few other galaxies, so far away that they are small, dim smudges. */
+export function createDistantGalaxies(
+	pixelRatio: number,
+	brightness: IUniform<number>,
+): Points<BufferGeometry, ShaderMaterial> {
+	const data = makeDistantGalaxies();
+	const geometry = new BufferGeometry();
+	geometry.setAttribute('position', new BufferAttribute(data.positions, 3));
+	geometry.setAttribute('aSize', new BufferAttribute(data.sizes, 1));
+	geometry.setAttribute('aSquash', new BufferAttribute(data.squash, 1));
+	geometry.setAttribute('aAngle', new BufferAttribute(data.angles, 1));
+	geometry.setAttribute('aColor', new BufferAttribute(data.colors, 3));
+	const material = new ShaderMaterial({
+		uniforms: { uPixelRatio: { value: pixelRatio }, uBrightness: brightness },
+		vertexShader: /* glsl */ `
+			attribute float aSize;
+			attribute float aSquash;
+			attribute float aAngle;
+			attribute vec3 aColor;
+			uniform float uPixelRatio;
+			varying vec3 vColor;
+			varying vec3 vShape; // the sine and cosine of its angle, and how round it looks
+			void main() {
+				vColor = aColor;
+				vShape = vec3(sin(aAngle), cos(aAngle), aSquash);
+				gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+				gl_PointSize = aSize * uPixelRatio;
+			}
+		`,
+		fragmentShader: /* glsl */ `
+			uniform float uBrightness;
+			varying vec3 vColor;
+			varying vec3 vShape;
+			void main() {
+				vec2 p = (gl_PointCoord - 0.5) * 2.0;
+				p = vec2(p.x * vShape.y - p.y * vShape.x, (p.x * vShape.x + p.y * vShape.y) / vShape.z);
+				float d = length(p);
+				if (d > 1.0) discard;
+				// A small bright middle in a faint disc, with a hint of two spiral arms.
+				float arms = 0.75 + 0.25 * cos(2.0 * atan(p.y, p.x) - 7.0 * d);
+				float light = 0.8 * exp(-d * d * 26.0) + 0.32 * exp(-d * d * 4.5) * arms;
+				gl_FragColor = vec4(vColor, light * (1.0 - d) * uBrightness);
+			}
+		`,
+		transparent: true,
+		depthWrite: false,
+		blending: AdditiveBlending,
+	});
+	const galaxies = new Points(geometry, material);
+	galaxies.renderOrder = -2;
+	return galaxies;
+}
+
+/** Faint clouds and the Milky Way on a huge sphere around the camera. */
 export interface Nebula {
 	mesh: Mesh<SphereGeometry, ShaderMaterial>;
 	dispose(): void;
@@ -116,7 +176,7 @@ export function createNebula(renderer: WebGLRenderer, brightness: IUniform<numbe
 		depthTest: false,
 	});
 	const mesh = new Mesh(clouds.geometry, material);
-	mesh.renderOrder = -1; // drawn first, behind everything else
+	mesh.renderOrder = -3; // drawn first, behind everything else
 	return {
 		mesh,
 		dispose() {
@@ -176,12 +236,24 @@ function createClouds(): Mesh<SphereGeometry, ShaderMaterial> {
 
 			void main() {
 				vec3 direction = normalize(vDirection);
-				float where = clouds(direction * 1.4 + vec3(3.0));     // which parts of the sky have clouds
-				float wisps = clouds(direction * 4.5 + vec3(11.0));    // finer detail inside them
-				float cloud = smoothstep(0.44, 0.76, where) * (0.4 + 0.6 * wisps);
+				// Pushes the clouds around a little, so they swirl instead of looking like fog.
+				vec3 swirl = vec3(clouds(direction * 2.1), clouds(direction * 2.1 + 7.0), clouds(direction * 2.1 + 19.0)) - 0.5;
+				float where = clouds(direction * 1.4 + vec3(3.0) + swirl * 0.9);   // which parts of the sky have clouds
+				float wisps = clouds(direction * 4.5 + vec3(11.0) + swirl * 2.4);  // finer detail inside them
+				float cloud = smoothstep(0.44, 0.76, where) * (0.25 + 0.9 * wisps * wisps);
+
+				// The Milky Way: a soft band of light round the sky, broken up by lanes of dark dust.
+				float away = dot(direction, vec3(${BAND.pole.join(', ')})) + swirl.x * 0.16;
+				float band = exp(-away * away / ${(2 * (BAND.width * 1.15) ** 2).toFixed(5)});
+				float heart = exp(-away * away / ${(2 * (BAND.width * 0.45) ** 2).toFixed(5)});
+				float dust = smoothstep(0.42, 0.66, clouds(direction * 3.4 + vec3(31.0) + swirl * 2.8));
+				float milky = (band * 0.5 + heart * 0.5) * (0.35 + 0.9 * wisps) * (1.0 - 0.8 * dust * (0.35 + 0.65 * band));
 				vec3 space = vec3(0.008, 0.008, 0.011);
-				vec3 grey = vec3(0.86, 0.88, 0.93);
-				gl_FragColor = vec4(space + grey * cloud * uStrength, 1.0);
+				// Only a hint of colour: cool blue-grey in some places, warm brown in others.
+				float warm = smoothstep(0.4, 0.62, clouds(direction * 1.7 + vec3(43.0)));
+				vec3 tint = mix(vec3(0.70, 0.80, 1.0), vec3(1.0, 0.82, 0.68), warm);
+				vec3 light = tint * cloud * uStrength + mix(vec3(0.86, 0.9, 1.0), vec3(1.0, 0.88, 0.76), heart) * milky * uStrength * 1.05;
+				gl_FragColor = vec4(space + light, 1.0);
 			}
 		`,
 		side: BackSide,

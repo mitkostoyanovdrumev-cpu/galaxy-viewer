@@ -41,7 +41,7 @@
 	user-select: none;
 }
 
-/* The center note's name and stats, kept just under the center sphere as the camera moves. */
+/* The center note's name and stats, kept just under the black hole, or below the galaxy, as the camera moves. */
 .galaxy-viewer-center-label {
 	position: absolute;
 	z-index: 1;

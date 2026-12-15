@@ -1,6 +1,7 @@
 /**
- * The galaxy as Three.js objects: the center sphere, the orbit lines, a star
- * for each note, the dust belt and the lines between linked notes. Stars, dust
+ * The galaxy as Three.js objects: the black hole in the center, the orbit
+ * lines, a star for each note, the dust belt, the lines between linked notes
+ * and the sparks that travel along them. Stars, dust
  * and link lines turn on the graphics card: each one knows its distance,
  * starting angle and speed, and the shader works out where it is from the time.
  */
@@ -9,27 +10,26 @@ import {
 	BufferAttribute,
 	BufferGeometry,
 	Group,
-	LineBasicMaterial,
 	LineLoop,
 	LineSegments,
-	Mesh,
 	Points,
 	ShaderMaterial,
-	SphereGeometry,
 	type IUniform,
 	type PerspectiveCamera,
 	Vector3,
 } from 'three';
 import type { Galaxy } from '../galaxy-model';
 import { makeDust } from '../galaxy/dust';
-import { starPosition, starScaleFor, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
+import { LAYOUT, starPosition, starScaleFor, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
 import { linkedNotes, linkFaintness, linkPairs, type LinkPair } from '../galaxy/links';
 import { appearanceOrder } from '../galaxy/modes';
+import { SparkTraffic, sparkLimit } from '../galaxy/sparks';
+import type { Quality } from '../settings';
+import { BEHIND_HOLE, BlackHole } from './black-hole';
+import { bothSides, sideUniform, SIDES } from './both-sides';
 import type { Point } from './camera-rig';
 import type { ScreenPoint } from './picking';
-
-/** The center sphere's size, in galaxy units. */
-export const SPHERE_RADIUS = 3.2;
+import { SparkTrails } from './spark-trails';
 
 /** How faint the orbit lines are (0 is invisible, 1 is white). */
 const ORBIT_OPACITY = 0.13;
@@ -104,6 +104,8 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	uniform float uNearBoost;  // 0: same brightness all round; 1: much brighter on the camera's side
 	uniform float uGalaxyRadius;
 	varying float vBrightness;
+	${BEHIND_HOLE}
+	${SIDES}
 
 	void main() {
 		vec3 position = currentPlace();
@@ -112,6 +114,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		// The hovered star, or the first match of a search, grows a little.
 		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering + flash();
 		gl_PointSize = max(aSize * grow * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
+		if (isOnOtherSide(position)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // off the screen
 
 		// Points on the side of the galaxy nearer the camera shine brighter.
 		float centerDistance = length(uCameraPosition);
@@ -120,7 +123,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 
 		// While highlighting, the lit stars stay bright and the rest dim.
 		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
-		vBrightness *= uGalaxyBrightness * uFade * appeared() * (1.0 + flash());
+		vBrightness *= uGalaxyBrightness * uFade * appeared() * (1.0 + flash()) * seenPastHole(position);
 	}
 `;
 
@@ -134,17 +137,56 @@ const LINK_VERTEX = /* glsl */ `
 	uniform float uLit;
 	uniform float uDimmed;
 	varying float vOpacity;
+	varying float vLit;
+	varying vec3 vPlace;
 	void main() {
-		gl_Position = projectionMatrix * modelViewMatrix * vec4(currentPlace(), 1.0);
+		vLit = uHovering * aHighlight;
+		vPlace = currentPlace();
+		gl_Position = projectionMatrix * modelViewMatrix * vec4(vPlace, 1.0);
 		vOpacity = uHovering > 0.5 ? (aHighlight > 0.5 ? uLit : uDimmed) : uNormal;
 		vOpacity = (vOpacity + 0.5 * uLit * flash()) * appeared() * uGalaxyBrightness;
 	}
 `;
 
 const LINK_FRAGMENT = /* glsl */ `
+	uniform vec3 uCameraPosition;
+	uniform float uDiscRadius;    // 0 if there is no hole
 	varying float vOpacity;
+	varying float vLit;
+	varying vec3 vPlace;
+	${BEHIND_HOLE}
+	${SIDES}
 	void main() {
-		gl_FragColor = vec4(vec3(1.0), vOpacity);
+		if (isOnOtherSide(vPlace)) discard;
+		// Links glow orange near the black hole and fade out before they reach its disc, so
+		// they don't scribble over it. Only lit ones run on into the glow.
+		float out_ = length(vPlace);
+		float reaches = uDiscRadius > 0.0
+			? smoothstep(uDiscRadius * mix(0.9, 0.25, vLit), uDiscRadius * mix(1.35, 0.55, vLit), out_)
+			: 1.0;
+		vec3 colour = mix(vec3(1.0, 0.62, 0.34), vec3(1.0), smoothstep(110.0, 230.0, out_));
+		gl_FragColor = vec4(colour, vOpacity * reaches * seenPastHole(vPlace));
+	}
+`;
+
+/** The orbit lines stay where they are, so they only need to know about the black hole. */
+const ORBIT_VERTEX = /* glsl */ `
+	varying vec3 vPlace;
+	void main() {
+		vPlace = position;
+		gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+	}
+`;
+
+const ORBIT_FRAGMENT = /* glsl */ `
+	uniform vec3 uCameraPosition;
+	uniform float uOpacity;
+	varying vec3 vPlace;
+	${BEHIND_HOLE}
+	${SIDES}
+	void main() {
+		if (isOnOtherSide(vPlace)) discard;
+		gl_FragColor = vec4(vec3(1.0), uOpacity * seenPastHole(vPlace));
 	}
 `;
 
@@ -164,7 +206,8 @@ const CENTER: Omit<StarPlacement, 'note'> = {
 export interface GalaxyOptions {
 	/** The brightness from the settings, shared by everything that is drawn. */
 	brightness: IUniform<number>;
-	/** How much of the dust to draw, from 0 to 1. */
+	/** How precisely to draw the black hole, and how much of the dust, from 0 to 1. */
+	quality: Quality;
 	dustShare: number;
 	/**
 	 * Where each note is now, to let the stars glide from there to their new
@@ -181,11 +224,26 @@ export class GalaxyObjects {
 	private readonly pairs: LinkPair[];
 	/** Where each note sits, by its position in `galaxy.notes`: its star, or the center. */
 	private readonly placements: (Omit<StarPlacement, 'note'> | undefined)[];
-	private readonly sphere: Mesh<SphereGeometry, ShaderMaterial>;
-	private readonly orbitMaterial = new LineBasicMaterial({
-		color: 0xffffff,
+	/** The center note, unless the vault is empty. */
+	private readonly hole: BlackHole | null;
+	private readonly traffic: SparkTraffic;
+	private readonly trails: SparkTrails;
+	/** The note that is lit, and whether anything else (a search) is being pointed out. */
+	private lit: number | null = null;
+	private searching = false;
+	/** Shared by all shaders: where the camera is, and how big the black hole's shadow is. */
+	private readonly cameraPosition = { value: new Vector3() };
+	private readonly shadowRadius = { value: 0 };
+	private readonly orbitMaterial = new ShaderMaterial({
+		uniforms: {
+			uCameraPosition: this.cameraPosition,
+			uShadowRadius: this.shadowRadius,
+			uOpacity: { value: ORBIT_OPACITY },
+			...sideUniform(),
+		},
+		vertexShader: ORBIT_VERTEX,
+		fragmentShader: ORBIT_FRAGMENT,
 		transparent: true,
-		opacity: ORBIT_OPACITY,
 		depthWrite: false,
 	});
 	private readonly pointMaterials: ShaderMaterial[] = [];
@@ -222,30 +280,48 @@ export class GalaxyObjects {
 		for (const star of layout.stars) this.placements[star.note] = star;
 		if (layout.home !== null) this.placements[layout.home] = CENTER;
 
-		this.sphere = this.createSphere();
-		if (layout.home !== null) this.group.add(this.sphere);
-		for (const orbit of layout.orbits) this.group.add(this.createOrbitLine(orbit.radius));
-		this.group.add(this.createDust(layout, galaxy.notes.length));
+		this.hole = layout.home === null ? null : new BlackHole(layout.scale, options.quality, options.brightness);
+		if (this.hole) {
+			this.shadowRadius.value = this.hole.shadowRadius;
+			this.disposables.push(this.hole);
+			this.group.add(this.hole.group);
+		}
+		for (const orbit of layout.orbits) this.group.add(...bothSides(this.createOrbitLine(orbit.radius)));
+		this.group.add(...bothSides(this.createDust(layout, galaxy.notes.length)));
 
 		const links = this.createLinkLines();
 		this.linkMaterial = links.material;
 		this.linkHighlight = links.geometry.getAttribute('aHighlight') as BufferAttribute;
-		this.group.add(links);
+		this.group.add(...bothSides(links));
 
 		const stars = this.createStars(layout);
 		this.starHighlight = stars.geometry.getAttribute('aHighlight') as BufferAttribute;
-		this.group.add(stars);
+		this.group.add(...bothSides(stars));
+
+		const limit = sparkLimit(this.pairs.length);
+		this.traffic = new SparkTraffic(this.pairs, limit);
+		this.traffic.allow((note) => note === layout.home || this.order[note]! < this.shown);
+		this.trails = new SparkTrails(Math.max(1, limit), options.brightness, this.cameraPosition);
+		this.disposables.push(this.trails);
+		this.group.add(this.trails.group);
+	}
+
+	/** How far the center reaches above and below the middle, in galaxy units. */
+	get centerRadius(): number {
+		return this.hole?.visibleRadius ?? 0;
 	}
 
 	/**
 	 * Moves everything on to `seconds` of galaxy time.
+	 * @param holeSeconds how long the black hole's disc has been turning.
 	 * @param scale pixels per galaxy unit, one unit away from the camera.
 	 */
-	update(seconds: number, camera: PerspectiveCamera, scale: number, pixelRatio: number): void {
+	update(seconds: number, holeSeconds: number, camera: PerspectiveCamera, scale: number, pixelRatio: number): void {
+		this.cameraPosition.value.copy(camera.position);
+		this.hole?.update(holeSeconds, camera, scale, pixelRatio);
 		for (const material of this.pointMaterials) {
 			material.uniforms.uTime!.value = seconds;
 			material.uniforms.uScale!.value = scale;
-			(material.uniforms.uCameraPosition!.value as Vector3).copy(camera.position);
 			material.uniforms.uMinPixels!.value = (material.userData.minPixels as number) * pixelRatio;
 		}
 		this.linkMaterial.uniforms.uTime!.value = seconds;
@@ -255,13 +331,33 @@ export class GalaxyObjects {
 			if (material.userData.appears) material.uniforms.uShown!.value = this.shown;
 			if (material.userData.fadesIn) material.uniforms.uFade!.value = fade;
 		}
-		this.orbitMaterial.opacity = ORBIT_OPACITY * fade * this.options.brightness.value;
-		this.sphere.rotation.y = seconds * 0.12; // the globe turns slowly
+		this.orbitMaterial.uniforms.uOpacity!.value = ORBIT_OPACITY * fade * this.options.brightness.value;
+		this.trails.update(
+			this.traffic.sparks,
+			(note) => this.placeNow(note, seconds),
+			({ from, to }) => (this.lit === null ? !this.searching : from === this.lit || to === this.lit),
+			scale,
+			pixelRatio,
+		);
 	}
 
-	/** Moves the stars on towards their new orbits, after the grouping changed. */
-	advance(seconds: number): void {
+	/** Where a note is right now, or null if it isn't in the galaxy. */
+	private placeNow(note: number, seconds: number): Point | null {
+		const placement = this.placements[note];
+		return placement ? this.positionOf(note, placement, seconds) : null;
+	}
+
+	/**
+	 * Moves the stars on towards their new orbits, after the grouping changed,
+	 * and the sparks along their way.
+	 * @param galaxySeconds the current galaxy time, to see how far apart stars are.
+	 */
+	advance(seconds: number, galaxySeconds: number): void {
 		this.moved = Math.min(1, this.moved + seconds / REGROUP_SECONDS);
+		this.traffic.update(seconds, (a, b) => {
+			const [from, to] = [this.placeNow(a, galaxySeconds), this.placeNow(b, galaxySeconds)];
+			return from && to ? Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]) : 0;
+		});
 	}
 
 	/** How far along the way the stars are, starting and stopping gently. */
@@ -309,7 +405,10 @@ export class GalaxyObjects {
 
 		const home = this.layout.home;
 		const dimCenter = hovered === null && matches !== null && home !== null && !matches.includes(home);
-		this.sphere.material.uniforms.uDim!.value = dimCenter ? 0.35 : 1;
+		if (this.hole) this.hole.dim = dimCenter ? 0.25 : 1;
+		this.lit = hovered;
+		this.searching = matches !== null;
+		this.traffic.only(hovered);
 		if (!highlighting) return;
 
 		const biggest = hovered ?? matches?.[0] ?? null;
@@ -353,7 +452,7 @@ export class GalaxyObjects {
 			const hasAppeared = placement === CENTER || this.order[note]! < this.shown;
 			const distance = camera.position.distanceTo(this.scratch.set(x, y, z));
 			const onScreen = this.scratch.project(camera);
-			const size = placement === CENTER ? SPHERE_RADIUS + 1 : placement.size * 0.8;
+			const size = placement === CENTER ? this.centerRadius : placement.size * 0.8;
 			points.push({
 				id: note,
 				x: ((onScreen.x + 1) / 2) * width,
@@ -395,6 +494,10 @@ export class GalaxyObjects {
 				uShown: { value: ALL_SHOWN },
 				uHovering: { value: 0 },
 				uGalaxyBrightness: this.options.brightness,
+				uCameraPosition: this.cameraPosition,
+				uShadowRadius: this.shadowRadius,
+				uDiscRadius: { value: this.hole ? LAYOUT.holeRadius * this.layout.scale : 0 },
+				...sideUniform(),
 				uNormal: { value: LINK_OPACITY.normal * this.faintness },
 				uLit: { value: LINK_OPACITY.lit },
 				uDimmed: { value: LINK_OPACITY.dimmed * this.faintness },
@@ -421,52 +524,8 @@ export class GalaxyObjects {
 		return new BufferAttribute(Float32Array.from(values), 4);
 	}
 
-	/** The center: a small grey globe with faint lines of latitude and longitude. */
-	private createSphere(): Mesh<SphereGeometry, ShaderMaterial> {
-		const geometry = new SphereGeometry(SPHERE_RADIUS, 64, 32);
-		const material = new ShaderMaterial({
-			uniforms: { uDim: { value: 1 }, uGalaxyBrightness: this.options.brightness },
-			vertexShader: /* glsl */ `
-				varying vec3 vSurface;
-				varying vec3 vViewNormal;
-				void main() {
-					vSurface = normalize(position);
-					vViewNormal = normalize(normalMatrix * normal);
-					gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-				}
-			`,
-			fragmentShader: /* glsl */ `
-				uniform float uDim;
-				uniform float uGalaxyBrightness;
-				varying vec3 vSurface;
-				varying vec3 vViewNormal;
-				const float PI = 3.14159265;
-				void main() {
-					// Distance to the nearest line of latitude and of longitude (every 22.5°).
-					float latitude = asin(clamp(vSurface.y, -1.0, 1.0)) / (PI / 8.0);
-					float longitude = atan(vSurface.z, vSurface.x) / (PI / 8.0);
-					vec2 cell = abs(fract(vec2(latitude, longitude) + 0.5) - 0.5);
-					vec2 width = fwidth(vec2(latitude, longitude)) * 1.2;
-					vec2 onLine = 1.0 - smoothstep(width * 0.5, width, cell);
-					float line = max(onLine.x, onLine.y);
-
-					// Soft light from the upper left, and a light rim round the edge.
-					vec3 normal = normalize(vViewNormal);
-					float light = 0.45 + 0.55 * max(dot(normal, normalize(vec3(-0.4, 0.5, 1.0))), 0.0);
-					float rim = smoothstep(0.55, 1.0, 1.0 - abs(normal.z));
-					vec3 colour = vec3(0.58) * light;
-					colour = mix(colour, vec3(0.22), line * 0.75);
-					colour += vec3(0.22) * rim;
-					gl_FragColor = vec4(colour * uDim * uGalaxyBrightness, 1.0);
-				}
-			`,
-		});
-		this.disposables.push(geometry, material);
-		return new Mesh(geometry, material);
-	}
-
 	/** A hairline circle at this distance from the center. */
-	private createOrbitLine(radius: number): LineLoop {
+	private createOrbitLine(radius: number): LineLoop<BufferGeometry, ShaderMaterial> {
 		const segments = 256;
 		const points = new Float32Array(segments * 3);
 		for (let i = 0; i < segments; i++) {
@@ -520,7 +579,7 @@ export class GalaxyObjects {
 	}
 
 	/** The dust belt: thousands of tiny specks, brighter on the side nearer the camera. */
-	private createDust(layout: GalaxyLayout, noteCount: number): Points {
+	private createDust(layout: GalaxyLayout, noteCount: number): Points<BufferGeometry, ShaderMaterial> {
 		const points = this.createOrbitingPoints(makeDust(layout.belt, noteCount, this.options.dustShare), {
 			spriteScale: 2,
 			minPixels: 1.2,
@@ -594,7 +653,9 @@ export class GalaxyObjects {
 				uScale: { value: 1 },
 				uMinPixels: { value: look.minPixels },
 				uSpriteScale: { value: look.spriteScale },
-				uCameraPosition: { value: new Vector3() },
+				uCameraPosition: this.cameraPosition,
+				uShadowRadius: this.shadowRadius,
+				...sideUniform(),
 				uNearBoost: { value: look.nearBoost },
 				uGalaxyRadius: { value: look.galaxyRadius },
 			},

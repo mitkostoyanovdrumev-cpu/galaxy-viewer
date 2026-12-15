@@ -47,6 +47,16 @@ test('in a huge vault, bands stay apart from each other and from the belt', () =
 	}
 });
 
+test('the black hole always fits inside the innermost orbit', () => {
+	const folders: Record<string, number> = {};
+	for (let i = 0; i < 40; i++) folders[`F${i}`] = 100;
+	for (const galaxy of [vault({ A: 5 }), vault(folders)]) {
+		const layout = layoutGalaxy(galaxy);
+		const innermost = Math.min(...layout.stars.map((star) => star.radius));
+		assert.ok(LAYOUT.holeRadius * layout.scale < innermost * 0.85);
+	}
+});
+
 test('link lines get fainter when there are very many', () => {
 	assert.equal(linkFaintness(50), 1);
 	assert.equal(linkFaintness(300), 1);

@@ -23,12 +23,17 @@ export interface CameraView {
 }
 
 /** The view the galaxy opens with, and that double-click goes back to: tilted towards you. */
-export const START_VIEW: Readonly<CameraView> = { radius: 215, polar: 1.15, azimuth: 0 };
+export const START_VIEW: Readonly<CameraView> = { radius: 340, polar: 1.35, azimuth: 0 };
+
+/** How steeply the camera looks down at a star it flew to, so the black hole behind it isn't in the way. */
+const STAR_POLAR = 1.24;
 
 export const LIMITS = {
 	/** Closest and furthest the camera can get to the point it looks at. */
 	minRadius: 15,
-	maxRadius: 450,
+	/** The black hole in the center is bright and needs more room. */
+	minRadiusAtCenter: 212,
+	maxRadius: 780,
 	/** Stops just short of straight above and straight below, so the camera never flips. */
 	minPolar: 0.05,
 	maxPolar: Math.PI - 0.05,
@@ -81,9 +86,10 @@ export class CameraRig {
 	/** A wheel turn (the wheel event's deltaY): negative zooms in, positive zooms out. */
 	zoom(deltaY: number): void {
 		this.stopGlide();
+		const atCenter = Math.hypot(...this.target) < 1;
 		this.goalRadius = clamp(
 			this.goalRadius * Math.exp(deltaY * LIMITS.zoomPerWheelUnit),
-			LIMITS.minRadius,
+			atCenter ? LIMITS.minRadiusAtCenter : LIMITS.minRadius,
 			LIMITS.maxRadius,
 		);
 	}
@@ -115,7 +121,8 @@ export class CameraRig {
 		const [x, , z] = point;
 		const inTheMiddle = Math.hypot(x, z) < 1e-6; // no outside there: keep looking from the same side
 		const azimuth = inTheMiddle ? this.view.azimuth : Math.atan2(x, z);
-		this.startGlide({ radius, polar: START_VIEW.polar, azimuth }, point, seconds);
+		const polar = inTheMiddle ? START_VIEW.polar : STAR_POLAR;
+		this.startGlide({ radius, polar, azimuth }, point, seconds);
 	}
 
 	/** True while flying to a star or gliding to a view. */

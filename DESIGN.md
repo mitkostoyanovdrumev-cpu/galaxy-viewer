@@ -14,14 +14,15 @@ The look I want is in `reference/`: frames from a TikTok of someone else's galax
 My vault starts small (about 100 notes in 6 folders) and will grow over time. Work out spacing, star sizes and the dust belt from however many notes and folders there are, so the galaxy grows with the vault.
 
 ## The look
-- **Space:** a near-black background, faint grey nebula clouds far away, and a sparse field of tiny distant stars.
+- **Space:** a near-black background like real deep space: thousands of tiny stars in real star colours, a faint Milky Way band with dark dust lanes behind the galaxy, soft nebula clouds and a few tiny distant galaxies.
 - **Disc:** a flat galaxy seen at an angle, like a solar system.
-- **Center:** a small grey sphere with faint globe lines (latitude and longitude). Under it, the Home note's name in small uppercase monospace letters, then a dimmer stats line such as `105 NOTES · 6 ORBITS`.
+- **Center:** a glowing black hole like TON 618: a dark shadow with a hair-thin ring of light, and a white-hot to orange-red disc that arches over and under it. Up close, the disc is made of hair-thin silky threads and wispy, combed gas in cream, tan and dark red. It is always alive: the gas flows, threads ripple, heat rolls outwards, now and then a flare lights up and is drawn into a streak, and embers spiral in. It lies exactly flat with the galaxy, so it never seems to tilt by itself when you turn the camera. It turns with the galaxy. The orbits keep their distance: there is an empty zone around the disc, and stars and lines behind the hole are really hidden by it. Under it, the Home note's name in small uppercase monospace letters, then a dimmer stats line such as `105 NOTES · 6 ORBITS`.
 - **Orbits:** one thin, faint ellipse per top-level folder, spaced outward from the center.
 - **Notes:** soft round white points with a gentle glow, sitting on their folder's orbit with a little random scatter. Notes with more links are bigger and brighter.
 - **Dust belt:** one dense band of thousands of tiny particles between the inner and outer orbits, like an asteroid belt. It's brighter on the side nearer the camera.
 - **Links:** hair-thin, very faint lines. They light up when you hover a note.
-- **Colour:** monochrome, white and greys only.
+- **Sparks:** tiny bright dots with a thin fading tail travel from star to star along the links, on gentle curves.
+- **Colour:** white and greys, so the black hole's white, yellow, orange and deep red stand out. Links and sparks turn orange near it, and the sky has only a hint of colour.
 - **Motion:** everything orbits slowly, with inner orbits a bit faster than outer ones. Camera moves are smooth and eased. An occasional comet streak is a nice extra.
 
 ## Screen layout
@@ -33,7 +34,7 @@ My vault starts small (about 100 notes in 6 folders) and will grow over time. Wo
 ## How the vault becomes a galaxy
 | In the vault | In the galaxy |
 |---|---|
-| `Home.md` (or, if it's missing, the note with the most links) | The center sphere |
+| `Home.md` (or, if it's missing, the note with the most links) | The black hole in the center |
 | A top-level folder | An orbit |
 | A note | A star on its folder's orbit |
 | A link between two notes | A thin line |

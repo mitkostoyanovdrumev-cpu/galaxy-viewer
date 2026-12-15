@@ -5,16 +5,16 @@
  */
 import { LinearSRGBColorSpace, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import type { Galaxy } from '../galaxy-model';
-import type { GalaxyLayout } from '../galaxy/layout';
+import { LAYOUT, type GalaxyLayout } from '../galaxy/layout';
 import type { GalaxySettings, Quality } from '../settings';
 import { CameraRig } from './camera-rig';
 import { Comet } from './comet';
-import { GalaxyObjects, MIDDLE, SPHERE_RADIUS } from './galaxy-objects';
+import { GalaxyObjects, MIDDLE } from './galaxy-objects';
 import { Glow } from './glow';
 import { pickPoint, wasClick, type PointerMoment, type ScreenPoint } from './picking';
 import { RenderLoop } from './render-loop';
 import { cameraFor, FIELD_OF_VIEW, type ViewName } from './views';
-import { createNebula, createStars, NEBULA_RADIUS, type Nebula } from './sky';
+import { createDistantGalaxies, createNebula, createStars, NEBULA_RADIUS, type Nebula } from './sky';
 
 /** What the quality setting changes. More than twice the screen's pixel density isn't visible, just slower. */
 const QUALITY = {
@@ -25,18 +25,28 @@ const QUALITY = {
 /** How far the picture is shifted up, as a share of its height, to leave room for the key bar. */
 const SHIFT_UP = 0.06;
 
-/** Gap between the center sphere and its label, in pixels. */
+/** Gap between the black hole and its label, in pixels. */
 const LABEL_GAP = 8;
 
-/** The label's height, and how much room under it counts as plenty, in pixels. */
+/**
+ * The label's height, in pixels, how much room there must be under it before it
+ * moves back up to the hole, and how quickly it glides there and back.
+ */
 const LABEL_HEIGHT = 28;
-const LABEL_ROOM = 24;
+const LABEL_ROOM = 8;
+const LABEL_GLIDE = 7;
 
 /** How quickly the galaxy slows to a stop while a star is hovered, and speeds up again after. */
 const HOVER_BRAKING = 6;
 
-/** How close the camera gets to a star it flies to. */
-const FLY_DISTANCE = 55;
+/**
+ * The black hole turns with the galaxy and slows down with it, but never below
+ * this share of its speed: up close, a frozen one would look dead.
+ */
+const HOLE_IDLE = 0.65;
+
+/** How close the camera gets to a star it flies to, and to the much bigger black hole. */
+const FLY_DISTANCE = { star: 80, center: 330 };
 
 /** The auto tour: how long each flight and each stop takes (in seconds), and how fast it drifts round a star. */
 const TOUR = { flySeconds: 3.5, staySeconds: 3, drift: 0.05 };
@@ -89,6 +99,7 @@ export class SpaceScene {
 	private readonly camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.5, NEBULA_RADIUS * 2);
 	private readonly rig = new CameraRig();
 	private readonly stars;
+	private readonly distantGalaxies;
 	private readonly nebula: Nebula;
 	private readonly comet: Comet;
 	private readonly loop: RenderLoop;
@@ -106,14 +117,19 @@ export class SpaceScene {
 	/** The galaxy, once the vault has been read, and how far it has turned (in seconds). */
 	private galaxy: GalaxyObjects | null = null;
 	private galaxyTime = 0;
+	/** The same for the black hole's disc. */
+	private holeTime = 40;
 	/** How fast galaxy time runs: 1 normally, easing to 0 while the stars should hold still. */
 	private timeSpeed = 1;
 
-	/** The center note's name and stats, shown under the center sphere. */
+	/** The center note's name and stats, shown under the black hole. */
 	private readonly label: HTMLElement;
 	private readonly labelName: HTMLElement;
 	private readonly labelStats: HTMLElement;
 	private readonly center = new Vector3();
+	/** Whether the label belongs below the galaxy instead of under the hole, and how far it has got there (0 to 1). */
+	private labelBelow = false;
+	private labelShift = 0;
 
 	/** The notes' names, the star under the mouse, and the label with its name. */
 	private noteNames: string[] = [];
@@ -134,6 +150,8 @@ export class SpaceScene {
 	private galaxyRadius = 0;
 	/** The dust belt's inner edge. */
 	private beltInner = 0;
+	/** The outer edge of the black hole's disc. */
+	private discRadius = 0;
 	/** The view of the whole galaxy the camera was last sent to. */
 	private view: ViewName = 'tilted';
 	/** Where the mouse is over the picture, in CSS pixels, or null when it's elsewhere. */
@@ -189,8 +207,10 @@ export class SpaceScene {
 
 		this.nebula = createNebula(this.renderer, this.brightness);
 		this.stars = createStars(this.pixelRatio(), this.brightness);
+		this.distantGalaxies = createDistantGalaxies(this.pixelRatio(), this.brightness);
 		this.comet = new Comet(this.brightness);
-		this.scene.add(this.nebula.mesh, this.stars, this.comet.line);
+		this.comet.line.renderOrder = -1;
+		this.scene.add(this.nebula.mesh, this.stars, this.distantGalaxies, this.comet.line);
 
 		this.loop = new RenderLoop(
 			{
@@ -261,12 +281,14 @@ export class SpaceScene {
 		}
 		this.galaxy = new GalaxyObjects(galaxy, layout, {
 			brightness: this.brightness,
+			quality: this.quality,
 			dustShare: QUALITY[this.quality].dustShare,
 			from,
 			fadeIn: !before || !sameOrbits(before, layout),
 		});
 		this.galaxyRadius = layout.radius;
 		this.beltInner = layout.belt.inner;
+		this.discRadius = layout.home === null ? 0 : LAYOUT.holeRadius * layout.scale;
 		this.scene.add(this.galaxy.group);
 		this.noteNames = galaxy.notes.map((note) => note.name);
 		this.homeNote = layout.home;
@@ -311,7 +333,8 @@ export class SpaceScene {
 		const position = this.galaxy?.notePosition(note, this.galaxyTime);
 		if (!position) return;
 		this.focused = note;
-		this.rig.flyTo(position, FLY_DISTANCE, seconds);
+		const distance = note === this.homeNote ? FLY_DISTANCE.center : FLY_DISTANCE.star;
+		this.rig.flyTo(position, distance, seconds);
 	}
 
 	/** True if the camera flew to a star and hasn't gone back since. */
@@ -421,8 +444,10 @@ export class SpaceScene {
 		this.resizeObserver.disconnect();
 		this.visibilityObserver.disconnect();
 		this.galaxy?.dispose();
-		this.stars.geometry.dispose();
-		this.stars.material.dispose();
+		for (const { geometry, material } of [this.stars, this.distantGalaxies]) {
+			geometry.dispose();
+			material.dispose();
+		}
 		this.nebula.dispose();
 		this.comet.dispose();
 		this.glow?.dispose();
@@ -441,12 +466,14 @@ export class SpaceScene {
 		const targetSpeed = holdStill ? 0 : 1;
 		this.timeSpeed += (targetSpeed - this.timeSpeed) * (1 - Math.exp(-seconds * HOVER_BRAKING));
 		this.galaxyTime += seconds * this.timeSpeed * this.rotationSpeed;
+		this.holeTime += seconds * Math.max(HOLE_IDLE, this.timeSpeed) * this.rotationSpeed;
 		this.rig.update(seconds);
 		this.updateTour(seconds);
 		this.updateTimelapse(seconds);
-		this.galaxy?.advance(seconds);
+		this.galaxy?.advance(seconds, this.galaxyTime);
 		this.comet.update(seconds, this.galaxyRadius);
 		this.updateHover();
+		this.labelShift += (Number(this.labelBelow) - this.labelShift) * (1 - Math.exp(-seconds * LABEL_GLIDE));
 		this.draw();
 	}
 
@@ -457,12 +484,20 @@ export class SpaceScene {
 		this.nebula.mesh.position.copy(this.camera.position);
 		this.galaxy?.update(
 			this.galaxyTime,
+			this.holeTime,
 			this.camera,
 			this.pixelsPerUnit() * this.currentPixelRatio,
 			this.currentPixelRatio,
 		);
-		if (this.glow) this.glow.render();
-		else this.renderer.render(this.scene, this.camera);
+		if (this.glow) {
+			// The closer you are to the black hole, the less glow it needs: otherwise it fogs up the picture.
+			const holeShare = ((this.galaxy?.centerRadius ?? 0) * this.pixelsPerUnit()) / this.camera.position.length() / this.height;
+			const closeness = Math.min(1, Math.max(0, (holeShare - 0.03) / 0.15));
+			this.glow.setShare(1 - 0.82 * closeness);
+			this.glow.render();
+		} else {
+			this.renderer.render(this.scene, this.camera);
+		}
 		this.placeLabel();
 	}
 
@@ -501,7 +536,7 @@ export class SpaceScene {
 
 	/** Puts the name of a star next to it, or hides the name. */
 	private showName(star: ScreenPoint | undefined): void {
-		// The center note already has its name under the sphere.
+		// The center note already has its name under the black hole.
 		const named = star?.visible && star.id !== this.homeNote ? star.id : null;
 		if (named !== this.named) {
 			this.named = named;
@@ -517,9 +552,10 @@ export class SpaceScene {
 	}
 
 	/**
-	 * Keeps the center's label just under the center sphere, wherever the camera
+	 * Keeps the center's label just under the black hole, wherever the camera
 	 * is. Seen from the side, the dust belt covers that spot, so there the label
-	 * slides down to just below the galaxy.
+	 * glides down to just below the galaxy. It never stays in between, where
+	 * the stars are.
 	 */
 	private placeLabel(): void {
 		if (!this.galaxy) return;
@@ -528,14 +564,17 @@ export class SpaceScene {
 		this.label.toggleClass('is-behind', this.center.z > 1);
 		const x = ((this.center.x + 1) / 2) * this.width;
 		const y = ((1 - this.center.y) / 2) * this.height;
-		const sphereOnScreen = (SPHERE_RADIUS * this.pixelsPerUnit()) / this.camera.position.length();
-		let top = y + sphereOnScreen + LABEL_GAP;
+		const holeOnScreen = (this.galaxy.centerRadius * this.pixelsPerUnit()) / this.camera.position.length();
+		// Seen from above, the disc reaches further down than the ring around the shadow.
+		const disc = this.lowestOnScreen(this.discRadius * 0.95) ?? 0;
+		let top = Math.max(y + holeOnScreen, disc) + LABEL_GAP;
 		const belt = this.lowestOnScreen(this.beltInner);
 		const edge = this.lowestOnScreen(this.galaxyRadius);
 		if (belt !== null && edge !== null) {
-			const room = (belt - top - LABEL_HEIGHT) / LABEL_ROOM;
-			const squeezed = 1 - Math.min(1, Math.max(0, room));
-			top += (edge + LABEL_GAP * 2 - top) * squeezed;
+			const room = belt - top - LABEL_HEIGHT;
+			if (room < 0) this.labelBelow = true;
+			else if (room > LABEL_ROOM) this.labelBelow = false;
+			top += (edge + LABEL_GAP * 2 - top) * this.labelShift;
 		}
 		this.label.setCssProps({
 			'--galaxy-viewer-label-x': `${x.toFixed(1)}px`,
@@ -579,7 +618,9 @@ export class SpaceScene {
 			this.renderer.setPixelRatio(this.currentPixelRatio);
 			this.renderer.setSize(this.width, this.height, false);
 			this.glow?.setSize(this.width, this.height, this.currentPixelRatio);
-			this.stars.material.uniforms.uPixelRatio!.value = this.currentPixelRatio;
+			for (const { material } of [this.stars, this.distantGalaxies]) {
+				material.uniforms.uPixelRatio!.value = this.currentPixelRatio;
+			}
 			this.camera.aspect = this.width / this.height;
 			this.camera.setViewOffset(
 				this.width, this.height, 0, this.height * SHIFT_UP, this.width, this.height,
@@ -588,6 +629,8 @@ export class SpaceScene {
 				// The first time there is something to see: start where the whole galaxy fits.
 				this.placed = true;
 				this.rig.jumpTo(cameraFor('tilted', this.galaxyRadius, this.camera.aspect));
+				this.draw();
+				this.labelShift = Number(this.labelBelow); // start in the right place, without gliding
 			}
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}

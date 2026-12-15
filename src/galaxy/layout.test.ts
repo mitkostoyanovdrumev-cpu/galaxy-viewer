@@ -67,6 +67,7 @@ test('every note but the center is a star; folder notes sit on their orbit', () 
 		if (folder === null) {
 			assert.equal(star.orbit, -1);
 			assert.ok(star.radius <= LAYOUT.coreRadius, 'main-folder notes sit close to the center');
+			assert.ok(star.radius > LAYOUT.holeRadius, 'but not inside the black hole');
 		} else {
 			const orbit = layout.orbits[star.orbit]!;
 			assert.equal(orbit.name, folder);

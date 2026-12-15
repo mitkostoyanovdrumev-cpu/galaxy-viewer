@@ -61,7 +61,7 @@ test('the wheel zooms smoothly and stays within limits', () => {
 
 	rig.zoom(-1e6);
 	run(rig, 5);
-	near(rig.view.radius, LIMITS.minRadius);
+	near(rig.view.radius, LIMITS.minRadiusAtCenter);
 	rig.zoom(1e6);
 	run(rig, 5);
 	near(rig.view.radius, LIMITS.maxRadius);
@@ -193,4 +193,16 @@ test('jumping to a view gets there at once', () => {
 	rig.jumpTo({ radius: 300, polar: 1, azimuth: 2 });
 	assert.deepEqual(rig.view, { radius: 300, polar: 1, azimuth: 2 });
 	assert.equal(rig.isMoving(), false);
+});
+
+test('zooming in on the center stops outside the glare of the black hole; at a star you can get closer', () => {
+	const rig = new CameraRig();
+	rig.zoom(-1e6);
+	run(rig, 5);
+	near(rig.view.radius, LIMITS.minRadiusAtCenter);
+	rig.flyTo([80, 0, 0], 45);
+	run(rig, 4);
+	rig.zoom(-1e6);
+	run(rig, 5);
+	near(rig.view.radius, LIMITS.minRadius);
 });

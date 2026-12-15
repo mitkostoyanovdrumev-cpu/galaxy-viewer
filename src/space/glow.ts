@@ -35,6 +35,11 @@ export class Glow {
 		this.composer.setSize(width, height);
 	}
 
+	/** Makes the glow weaker (below 1), for when something very bright fills much of the picture. */
+	setShare(share: number): void {
+		this.bloom.strength = GLOW.strength * share;
+	}
+
 	render(): void {
 		this.composer.render();
 	}

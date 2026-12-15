@@ -30,7 +30,7 @@ export function cameraFor(view: ViewName, galaxyRadius: number, aspect: number):
 		return { radius, polar: LIMITS.minPolar, azimuth: 0 };
 	}
 	// Seen at an angle, the disc is much less high than wide, so it can be closer.
-	const radius = Math.min(LIMITS.maxRadius, Math.max(START_VIEW.radius, fitsWidth, galaxyRadius * 1.82));
+	const radius = Math.min(LIMITS.maxRadius, Math.max(START_VIEW.radius, fitsWidth, galaxyRadius * 1.74));
 	// The side view is just above the disc, so the galaxy is never a bare line.
 	return { ...START_VIEW, radius, polar: view === 'side' ? 1.48 : START_VIEW.polar };
 }

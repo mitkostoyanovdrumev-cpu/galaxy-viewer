@@ -9,30 +9,32 @@ import { groupsOf, type Grouping } from './grouping';
 import { seededRandom } from '../space/starfield';
 
 export const LAYOUT = {
-	/** Notes in the vault's main folder sit within this distance of the center. */
-	coreRadius: 9,
+	/** The outer edge of the glowing disc around the black hole in the center. */
+	holeRadius: 140,
+	/** Notes in the vault's main folder sit between the black hole and this distance from the center. */
+	coreRadius: 174,
 	/** The innermost orbit's distance from the center. */
-	firstOrbit: 22,
+	firstOrbit: 188,
 	/** The usual distance between two orbits. */
-	orbitGap: 14,
+	orbitGap: 13,
 	/** Space between the belt and the orbits on either side of it. */
-	beltMargin: 8.4,
+	beltMargin: 9.5,
 	/** How wide the dust belt is. */
-	beltWidth: 20,
+	beltWidth: 15,
 	/** The room each star gets along its orbit. In a crowded folder, the stars spread out into a band. */
-	starRoom: 4,
+	starRoom: 5,
 	/** How far a star may sit off its orbit line, sideways and up or down. */
 	scatter: 1.6,
 	heightScatter: 0.9,
-	/** The galaxy is shrunk to fit if it would get bigger than this (the camera starts 215 away). */
-	maxRadius: 140,
+	/** The galaxy is shrunk to fit if it would get bigger than this. */
+	maxRadius: 290,
 	/** Up to this many notes, stars are full size; beyond it, they shrink as the vault fills up. */
 	fullSizeNotes: 250,
 	/** The smallest they get, as a share of full size. */
 	smallestStars: 0.3,
 	/** Star size, from the least linked note to the most linked one. */
-	minStarSize: 1.3,
-	maxStarSize: 3.4,
+	minStarSize: 1.6,
+	maxStarSize: 4.2,
 	/** Without grouping, how much of the disc each star gets to itself. */
 	starArea: 250,
 	/** How long the innermost orbit takes to go round once, in seconds. */
@@ -83,6 +85,8 @@ export interface GalaxyLayout {
 	belt: { inner: number; outer: number };
 	/** The galaxy's outer edge. */
 	radius: number;
+	/** How much the galaxy was shrunk to fit: 1 is not at all. */
+	scale: number;
 }
 
 /** The center note: Home.md in the vault's main folder, or else the note with the most links. */
@@ -223,7 +227,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 	galaxy.notes.forEach((note, i) => {
 		if (grouping === 'none' || i === home || groups[i] !== null) return;
 		const random = seededRandom(hash(note.path));
-		const radius = LAYOUT.coreRadius * (0.55 + 0.45 * random());
+		const radius = LAYOUT.coreRadius * (0.85 + 0.15 * random()) * shrink;
 		stars.push(makeStar(i, -1, radius, random() * 2 * Math.PI, random));
 	});
 
@@ -233,6 +237,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 		stars,
 		belt: { inner: belt.inner * shrink, outer: belt.outer * shrink },
 		radius: rawEdge * shrink,
+		scale: shrink,
 	};
 }
 

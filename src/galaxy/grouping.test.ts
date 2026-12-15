@@ -58,7 +58,7 @@ test('without grouping, stars fill the disc with no orbits, the most linked near
 	assert.equal(layout.orbits.length, 0);
 	assert.equal(layout.stars.length, 200);
 	const radii = layout.stars.map((star) => star.radius);
-	assert.ok(Math.min(...radii) > LAYOUT.coreRadius, 'stars should stay clear of the center');
+	assert.ok(Math.min(...radii) > LAYOUT.coreRadius * layout.scale, 'stars should stay clear of the center');
 	assert.ok(Math.max(...radii) < layout.belt.inner, 'the belt should be outside the stars');
 	assert.ok(layout.radius <= LAYOUT.maxRadius);
 	const closest = layout.stars.reduce((a, b) => (a.radius < b.radius ? a : b));
