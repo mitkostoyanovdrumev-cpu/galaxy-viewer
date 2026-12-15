@@ -11,9 +11,25 @@
 	background-color: #000;
 }
 
-/* The vault's totals: small, dim monospace text in the top-left corner. */
+/* The 3D picture fills the whole tab. Dragging it orbits the camera. */
+.galaxy-viewer-canvas {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: grab;
+	touch-action: none;
+}
+
+.galaxy-viewer-canvas.is-dragging {
+	cursor: grabbing;
+}
+
+/* The vault's totals: small, dim monospace text in the top-left corner, above the picture. */
 .galaxy-viewer-totals {
 	position: absolute;
+	z-index: 1;
 	top: 12px;
 	left: 14px;
 	font-family: var(--font-monospace);

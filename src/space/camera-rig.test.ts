@@ -1,0 +1,119 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CameraRig, START_VIEW, LIMITS } from './camera-rig';
+
+const FRAME = 1 / 60;
+
+/** Runs the rig for a number of seconds at 60 frames a second. */
+function run(rig: CameraRig, seconds: number): void {
+	for (let t = 0; t < seconds; t += FRAME) rig.update(FRAME);
+}
+
+function near(actual: number, expected: number, epsilon = 1e-3): void {
+	assert.ok(Math.abs(actual - expected) < epsilon, `${actual} is not close to ${expected}`);
+}
+
+test('starts at the start view', () => {
+	const rig = new CameraRig();
+	assert.deepEqual(rig.view, START_VIEW);
+});
+
+test('position is on a sphere around the center, y pointing up', () => {
+	const rig = new CameraRig();
+	const [x, y, z] = rig.position();
+	const { radius, polar, azimuth } = START_VIEW;
+	near(x, radius * Math.sin(polar) * Math.sin(azimuth));
+	near(y, radius * Math.cos(polar));
+	near(z, radius * Math.sin(polar) * Math.cos(azimuth));
+	near(Math.hypot(x, y, z), radius);
+});
+
+test('dragging turns the camera smoothly, not in one jump', () => {
+	const rig = new CameraRig();
+	rig.drag(100, 0);
+	rig.update(FRAME);
+	const afterOneFrame = START_VIEW.azimuth - rig.view.azimuth;
+	run(rig, 3);
+	const total = START_VIEW.azimuth - rig.view.azimuth;
+	assert.ok(afterOneFrame > 0, 'dragging right should turn the camera');
+	assert.ok(afterOneFrame < total * 0.5, 'the first frame should only do part of the turn');
+	near(total, 100 * LIMITS.rotatePerPixel);
+});
+
+test('dragging up and down never flips the camera over the top or bottom', () => {
+	const rig = new CameraRig();
+	rig.drag(0, 100000);
+	run(rig, 3);
+	near(rig.view.polar, LIMITS.minPolar);
+	rig.drag(0, -100000);
+	run(rig, 3);
+	near(rig.view.polar, LIMITS.maxPolar);
+});
+
+test('the wheel zooms smoothly and stays within limits', () => {
+	const rig = new CameraRig();
+	rig.zoom(-100);
+	rig.update(FRAME);
+	const afterOneFrame = rig.view.radius;
+	run(rig, 3);
+	assert.ok(rig.view.radius < START_VIEW.radius, 'wheel up should zoom in');
+	assert.ok(afterOneFrame > rig.view.radius, 'zoom should ease in over several frames');
+
+	rig.zoom(-1e6);
+	run(rig, 5);
+	near(rig.view.radius, LIMITS.minRadius);
+	rig.zoom(1e6);
+	run(rig, 5);
+	near(rig.view.radius, LIMITS.maxRadius);
+});
+
+test('reset glides back to the start view', () => {
+	const rig = new CameraRig();
+	rig.drag(300, 120);
+	rig.zoom(400);
+	run(rig, 2);
+	rig.reset();
+	rig.update(FRAME);
+	assert.notDeepEqual(rig.view, START_VIEW, 'reset should glide, not jump');
+	run(rig, 3);
+	near(rig.view.radius, START_VIEW.radius);
+	near(rig.view.polar, START_VIEW.polar);
+	near(rig.view.azimuth, START_VIEW.azimuth);
+});
+
+test('reset takes the short way round', () => {
+	const rig = new CameraRig();
+	// Turn almost a full circle: the short way back is a small turn forward.
+	rig.drag(-(2 * Math.PI - 0.2) / LIMITS.rotatePerPixel, 0);
+	run(rig, 4);
+	rig.reset();
+	let biggestTurn = 0;
+	for (let t = 0; t < 3; t += FRAME) {
+		const before = rig.view.azimuth;
+		rig.update(FRAME);
+		biggestTurn = Math.max(biggestTurn, Math.abs(rig.view.azimuth - before));
+	}
+	const offBy = Math.abs(Math.atan2(Math.sin(rig.view.azimuth), Math.cos(rig.view.azimuth)));
+	near(offBy, 0);
+	assert.ok(biggestTurn < 0.05, `turned ${biggestTurn} in one frame: went the long way`);
+});
+
+test('dragging during a reset stops the reset', () => {
+	const rig = new CameraRig();
+	rig.zoom(400);
+	run(rig, 2);
+	rig.reset();
+	run(rig, 0.1);
+	rig.drag(50, 0);
+	run(rig, 3);
+	assert.ok(Math.abs(rig.view.radius - START_VIEW.radius) > 1, 'reset should have stopped');
+});
+
+test('isMoving is false once the camera has settled', () => {
+	const rig = new CameraRig();
+	assert.equal(rig.isMoving(), false);
+	rig.drag(40, 0);
+	assert.equal(rig.isMoving(), true);
+	run(rig, 3);
+	assert.equal(rig.isMoving(), false);
+});

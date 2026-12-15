@@ -21,9 +21,9 @@ Done when: a Galaxy Viewer icon in the left ribbon opens a new tab that is compl
 Done when: the totals match my vault.
 
 ## Milestone 2: Empty space
-- [ ] A Three.js scene fills the tab: black background, sparse distant stars and a faint nebula.
-- [ ] Drag to orbit, scroll to zoom, double-click to go back to the start view.
-- [ ] The scene resizes cleanly with the tab, and stops drawing when the tab is hidden or closed.
+- [x] A Three.js scene fills the tab: black background, sparse distant stars and a faint nebula.
+- [x] Drag to orbit, scroll to zoom, double-click to go back to the start view.
+- [x] The scene resizes cleanly with the tab, and stops drawing when the tab is hidden or closed.
 
 Done when: I can fly around an empty starry sky smoothly.
 

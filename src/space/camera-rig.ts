@@ -1,0 +1,167 @@
+/**
+ * Where the camera is, and how it moves when you drag, scroll or reset.
+ * Plain math with no Three.js or Obsidian parts, so it can be tested on its own.
+ *
+ * The camera always looks at the center of the galaxy from a point on a sphere
+ * around it, described by three numbers (see {@link CameraView}). Input never
+ * moves the camera directly: it sets where the camera should go, and every
+ * frame the camera covers part of the remaining way. That is what makes every
+ * move smooth and eased.
+ */
+
+/** A camera position on a sphere around the center. */
+export interface CameraView {
+	/** Distance from the center. */
+	radius: number;
+	/** Angle down from straight above, in radians: 0 is top-down, π/2 is side-on. */
+	polar: number;
+	/** Angle around the vertical axis, in radians. */
+	azimuth: number;
+}
+
+/** The view the galaxy opens with, and that double-click goes back to: tilted towards you. */
+export const START_VIEW: Readonly<CameraView> = { radius: 180, polar: 1.15, azimuth: 0 };
+
+export const LIMITS = {
+	/** Closest and furthest the camera can get to the center. */
+	minRadius: 15,
+	maxRadius: 450,
+	/** Stops just short of straight above and straight below, so the camera never flips. */
+	minPolar: 0.05,
+	maxPolar: Math.PI - 0.05,
+	/** How far one pixel of dragging turns the camera, in radians. */
+	rotatePerPixel: 0.005,
+	/** How strongly the wheel zooms. */
+	zoomPerWheelUnit: 0.0015,
+	/** How quickly the camera catches up with where it should be (higher is snappier). */
+	smoothing: 12,
+	/** How long the glide back to the start view takes, in seconds. */
+	resetSeconds: 1.4,
+} as const;
+
+/** Moves the camera smoothly in response to drags, wheel turns and resets. */
+export class CameraRig {
+	/** Where the camera is now. */
+	readonly view: CameraView = { ...START_VIEW };
+
+	/** Turning still to do, from drags. */
+	private pendingAzimuth = 0;
+	private pendingPolar = 0;
+	/** The distance the camera is zooming towards. */
+	private goalRadius = START_VIEW.radius;
+	/** The glide back to the start view, while it runs. */
+	private glide: { from: CameraView; to: CameraView; progress: number } | null = null;
+
+	/** A drag of dx, dy pixels: turns the camera around the center. */
+	drag(dx: number, dy: number): void {
+		this.stopGlide();
+		this.pendingAzimuth -= dx * LIMITS.rotatePerPixel;
+		this.pendingPolar -= dy * LIMITS.rotatePerPixel;
+	}
+
+	/** A wheel turn (the wheel event's deltaY): negative zooms in, positive zooms out. */
+	zoom(deltaY: number): void {
+		this.stopGlide();
+		this.goalRadius = clamp(
+			this.goalRadius * Math.exp(deltaY * LIMITS.zoomPerWheelUnit),
+			LIMITS.minRadius,
+			LIMITS.maxRadius,
+		);
+	}
+
+	/** Glides back to the start view, taking the short way round. */
+	reset(): void {
+		const to = { ...START_VIEW };
+		to.azimuth = this.view.azimuth + shortestTurn(this.view.azimuth, START_VIEW.azimuth);
+		this.glide = { from: { ...this.view }, to, progress: 0 };
+		this.pendingAzimuth = 0;
+		this.pendingPolar = 0;
+		this.goalRadius = START_VIEW.radius;
+	}
+
+	/** Moves the camera on by one frame that lasted `seconds`. */
+	update(seconds: number): void {
+		const glide = this.glide;
+		if (glide) {
+			glide.progress = Math.min(1, glide.progress + seconds / LIMITS.resetSeconds);
+			const t = easeInOutCubic(glide.progress);
+			this.view.radius = lerp(glide.from.radius, glide.to.radius, t);
+			this.view.polar = lerp(glide.from.polar, glide.to.polar, t);
+			this.view.azimuth = lerp(glide.from.azimuth, glide.to.azimuth, t);
+			if (glide.progress >= 1) {
+				this.glide = null;
+				this.goalRadius = this.view.radius;
+			}
+			return;
+		}
+
+		// Cover part of the remaining way. Using exp() makes the feel the same
+		// whatever the frame rate.
+		const share = 1 - Math.exp(-seconds * LIMITS.smoothing);
+
+		const turn = this.pendingAzimuth * share;
+		this.view.azimuth += turn;
+		this.pendingAzimuth -= turn;
+
+		const tilt = this.pendingPolar * share;
+		this.pendingPolar -= tilt;
+		const polar = this.view.polar + tilt;
+		this.view.polar = clamp(polar, LIMITS.minPolar, LIMITS.maxPolar);
+		if (this.view.polar !== polar) this.pendingPolar = 0; // hit the top or bottom
+
+		this.view.radius += (this.goalRadius - this.view.radius) * share;
+
+		// Settle tiny leftovers, so the camera really comes to rest.
+		if (Math.abs(this.pendingAzimuth) < 1e-6) this.pendingAzimuth = 0;
+		if (Math.abs(this.pendingPolar) < 1e-6) this.pendingPolar = 0;
+		if (Math.abs(this.goalRadius - this.view.radius) < 1e-4) this.view.radius = this.goalRadius;
+	}
+
+	/** True while the camera is still on its way somewhere. */
+	isMoving(): boolean {
+		return (
+			this.glide !== null ||
+			this.pendingAzimuth !== 0 ||
+			this.pendingPolar !== 0 ||
+			this.view.radius !== this.goalRadius
+		);
+	}
+
+	/** The camera's position as [x, y, z], with y pointing up. */
+	position(): [number, number, number] {
+		const { radius, polar, azimuth } = this.view;
+		return [
+			radius * Math.sin(polar) * Math.sin(azimuth),
+			radius * Math.cos(polar),
+			radius * Math.sin(polar) * Math.cos(azimuth),
+		];
+	}
+
+	/** A drag or zoom during the glide back takes over from it, where the camera is now. */
+	private stopGlide(): void {
+		if (!this.glide) return;
+		this.glide = null;
+		this.goalRadius = this.view.radius;
+	}
+}
+
+/** The smallest turn from angle `from` to angle `to`, between -π and π. */
+function shortestTurn(from: number, to: number): number {
+	const turn = (to - from) % (2 * Math.PI);
+	if (turn > Math.PI) return turn - 2 * Math.PI;
+	if (turn < -Math.PI) return turn + 2 * Math.PI;
+	return turn;
+}
+
+/** Starts slowly, speeds up, then slows down again at the end. */
+function easeInOutCubic(t: number): number {
+	return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+}
+
+function lerp(a: number, b: number, t: number): number {
+	return a + (b - a) * t;
+}
+
+function clamp(value: number, min: number, max: number): number {
+	return Math.min(max, Math.max(min, value));
+}
