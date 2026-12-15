@@ -50,7 +50,7 @@ Done when: I can see which notes are connected by hovering them.
 Done when: I can read any note without leaving the galaxy.
 
 ## Milestone 6: Search
-- [ ] `/` jumps to the search box. Typing dims every star except the matches, and Enter flies the camera to the first match.
+- [x] `/` jumps to the search box. Typing dims every star except the matches, and Enter flies the camera to the first match.
 
 Done when: I can find a note by name in a few keystrokes.
 

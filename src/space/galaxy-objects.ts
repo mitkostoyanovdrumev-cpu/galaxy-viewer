@@ -23,6 +23,7 @@ import type { Galaxy } from '../galaxy-model';
 import { makeDust } from '../galaxy/dust';
 import { starPosition, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
 import { linkedNotes, linkPairs, type LinkPair } from '../galaxy/links';
+import type { Point } from './camera-rig';
 import type { ScreenPoint } from './picking';
 
 /** The center sphere's size, in galaxy units. */
@@ -48,8 +49,8 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	attribute float aSpeed;
 	attribute float aSize;
 	attribute float aBrightness;
-	attribute float aHighlight; // 0: normal, 1: linked to the hovered star, 2: the hovered star
-	uniform float uHovering;    // 1 while a star is hovered
+	attribute float aHighlight; // 0: dimmed, 1: lit, 2: lit and bigger (only matters while highlighting)
+	uniform float uHovering;    // 1 while highlighting: a star is hovered, or a search is on
 	uniform float uTime;
 	uniform float uScale;      // pixels per galaxy unit, one unit away from the camera
 	uniform float uMinPixels;  // the smallest a point may get on screen
@@ -64,7 +65,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		vec3 position = vec3(aRadius * cos(angle), aHeight, aRadius * sin(angle));
 		vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
 		gl_Position = projectionMatrix * viewPosition;
-		// While a star is hovered, it grows a little.
+		// The hovered star, or the first match of a search, grows a little.
 		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering;
 		gl_PointSize = max(aSize * grow * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
 
@@ -73,7 +74,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		float nearness = clamp(0.5 + (centerDistance - distance(position, uCameraPosition)) / (2.0 * uGalaxyRadius), 0.0, 1.0);
 		vBrightness = aBrightness * mix(1.0, mix(0.3, 1.15, nearness), uNearBoost);
 
-		// While a star is hovered, it and the stars it links to stay bright and the rest dim.
+		// While highlighting, the lit stars stay bright and the rest dim.
 		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
 	}
 `;
@@ -170,26 +171,41 @@ export class GalaxyObjects {
 		this.sphere.rotation.y = seconds * 0.12; // the globe turns slowly
 	}
 
-	/** Lights up a note's star and links, and dims the rest; null puts everything back. */
-	setHover(note: number | null): void {
-		const hovering = note === null ? 0 : 1;
+	/**
+	 * Lights up some stars and dims the rest. A hovered note lights up with its
+	 * links and the stars they lead to. Otherwise, the matches of a search (best
+	 * first) light up. With neither, everything looks normal.
+	 */
+	highlight(hovered: number | null, matches: readonly number[] | null): void {
+		const highlighting = hovered !== null || matches !== null ? 1 : 0;
 		for (const material of this.pointMaterials) {
-			if (material.userData.highlights) material.uniforms.uHovering!.value = hovering;
+			if (material.userData.highlights) material.uniforms.uHovering!.value = highlighting;
 		}
-		this.linkMaterial.uniforms.uHovering!.value = hovering;
-		if (note === null) return;
+		this.linkMaterial.uniforms.uHovering!.value = highlighting;
 
-		const linked = linkedNotes(this.pairs, note);
+		const home = this.layout.home;
+		const dimCenter = hovered === null && matches !== null && home !== null && !matches.includes(home);
+		this.sphere.material.uniforms.uBrightness!.value = dimCenter ? 0.35 : 1;
+		if (!highlighting) return;
+
+		const biggest = hovered ?? matches?.[0] ?? null;
+		const lit = hovered === null ? new Set(matches) : linkedNotes(this.pairs, hovered);
 		this.layout.stars.forEach((star, i) => {
-			this.starHighlight.setX(i, star.note === note ? 2 : linked.has(star.note) ? 1 : 0);
+			this.starHighlight.setX(i, star.note === biggest ? 2 : lit.has(star.note) ? 1 : 0);
 		});
 		this.pairs.forEach(([a, b], i) => {
-			const lit = a === note || b === note ? 1 : 0;
+			const lit = hovered !== null && (a === hovered || b === hovered) ? 1 : 0;
 			this.linkHighlight.setX(i * 2, lit);
 			this.linkHighlight.setX(i * 2 + 1, lit);
 		});
 		this.starHighlight.needsUpdate = true;
 		this.linkHighlight.needsUpdate = true;
+	}
+
+	/** Where a note is at `seconds` of galaxy time, or null if it isn't in the galaxy. */
+	notePosition(note: number, seconds: number): Point | null {
+		const placement = this.placements[note];
+		return placement ? starPosition({ ...placement, note }, seconds) : null;
 	}
 
 	/**
@@ -260,6 +276,7 @@ export class GalaxyObjects {
 	private createSphere(): Mesh<SphereGeometry, ShaderMaterial> {
 		const geometry = new SphereGeometry(SPHERE_RADIUS, 64, 32);
 		const material = new ShaderMaterial({
+			uniforms: { uBrightness: { value: 1 } },
 			vertexShader: /* glsl */ `
 				varying vec3 vSurface;
 				varying vec3 vViewNormal;
@@ -270,6 +287,7 @@ export class GalaxyObjects {
 				}
 			`,
 			fragmentShader: /* glsl */ `
+				uniform float uBrightness;
 				varying vec3 vSurface;
 				varying vec3 vViewNormal;
 				const float PI = 3.14159265;
@@ -289,7 +307,7 @@ export class GalaxyObjects {
 					vec3 colour = vec3(0.58) * light;
 					colour = mix(colour, vec3(0.22), line * 0.75);
 					colour += vec3(0.22) * rim;
-					gl_FragColor = vec4(colour, 1.0);
+					gl_FragColor = vec4(colour * uBrightness, 1.0);
 				}
 			`,
 		});

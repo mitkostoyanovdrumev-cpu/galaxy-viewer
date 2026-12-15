@@ -2,16 +2,19 @@
  * Where the camera is, and how it moves when you drag, scroll or reset.
  * Plain math with no Three.js or Obsidian parts, so it can be tested on its own.
  *
- * The camera always looks at the center of the galaxy from a point on a sphere
- * around it, described by three numbers (see {@link CameraView}). Input never
+ * The camera always looks at one point (the center of the galaxy, or a star it
+ * flew to) from a sphere around it, described by three numbers (see {@link CameraView}). Input never
  * moves the camera directly: it sets where the camera should go, and every
  * frame the camera covers part of the remaining way. That is what makes every
  * move smooth and eased.
  */
 
-/** A camera position on a sphere around the center. */
+/** A point in the galaxy: x, y (up) and z. */
+export type Point = [number, number, number];
+
+/** A camera position on a sphere around the point it looks at. */
 export interface CameraView {
-	/** Distance from the center. */
+	/** Distance from the point it looks at. */
 	radius: number;
 	/** Angle down from straight above, in radians: 0 is top-down, π/2 is side-on. */
 	polar: number;
@@ -23,7 +26,7 @@ export interface CameraView {
 export const START_VIEW: Readonly<CameraView> = { radius: 215, polar: 1.15, azimuth: 0 };
 
 export const LIMITS = {
-	/** Closest and furthest the camera can get to the center. */
+	/** Closest and furthest the camera can get to the point it looks at. */
 	minRadius: 15,
 	maxRadius: 450,
 	/** Stops just short of straight above and straight below, so the camera never flips. */
@@ -37,22 +40,36 @@ export const LIMITS = {
 	smoothing: 12,
 	/** How long the glide back to the start view takes, in seconds. */
 	resetSeconds: 1.4,
+	/** How long flying to a star takes, in seconds. */
+	flySeconds: 2,
 } as const;
 
-/** Moves the camera smoothly in response to drags, wheel turns and resets. */
+/** A smooth flight from one view to another, while it runs. */
+interface Glide {
+	from: CameraView;
+	to: CameraView;
+	fromTarget: Point;
+	toTarget: Point;
+	seconds: number;
+	/** 0 at the start, 1 at the end. */
+	progress: number;
+}
+
+/** Moves the camera smoothly in response to drags, wheel turns, resets and flights. */
 export class CameraRig {
 	/** Where the camera is now. */
 	readonly view: CameraView = { ...START_VIEW };
+	/** The point the camera looks at and turns around. */
+	target: Point = [0, 0, 0];
 
 	/** Turning still to do, from drags. */
 	private pendingAzimuth = 0;
 	private pendingPolar = 0;
 	/** The distance the camera is zooming towards. */
 	private goalRadius = START_VIEW.radius;
-	/** The glide back to the start view, while it runs. */
-	private glide: { from: CameraView; to: CameraView; progress: number } | null = null;
+	private glide: Glide | null = null;
 
-	/** A drag of dx, dy pixels: turns the camera around the center. */
+	/** A drag of dx, dy pixels: turns the camera around the point it looks at. */
 	drag(dx: number, dy: number): void {
 		this.stopGlide();
 		this.pendingAzimuth -= dx * LIMITS.rotatePerPixel;
@@ -71,23 +88,34 @@ export class CameraRig {
 
 	/** Glides back to the start view, taking the short way round. */
 	reset(): void {
-		const to = { ...START_VIEW };
-		to.azimuth = this.view.azimuth + shortestTurn(this.view.azimuth, START_VIEW.azimuth);
-		this.glide = { from: { ...this.view }, to, progress: 0 };
-		this.pendingAzimuth = 0;
-		this.pendingPolar = 0;
-		this.goalRadius = START_VIEW.radius;
+		this.startGlide(START_VIEW, [0, 0, 0], LIMITS.resetSeconds);
+	}
+
+	/**
+	 * Flies to a point and ends up looking at it from `radius` away, from the
+	 * outside, so the rest of the galaxy is behind it.
+	 */
+	flyTo(point: Point, radius: number): void {
+		const [x, , z] = point;
+		const inTheMiddle = Math.hypot(x, z) < 1e-6; // no outside there: keep looking from the same side
+		const azimuth = inTheMiddle ? this.view.azimuth : Math.atan2(x, z);
+		this.startGlide({ radius, polar: START_VIEW.polar, azimuth }, point, LIMITS.flySeconds);
 	}
 
 	/** Moves the camera on by one frame that lasted `seconds`. */
 	update(seconds: number): void {
 		const glide = this.glide;
 		if (glide) {
-			glide.progress = Math.min(1, glide.progress + seconds / LIMITS.resetSeconds);
+			glide.progress = Math.min(1, glide.progress + seconds / glide.seconds);
 			const t = easeInOutCubic(glide.progress);
 			this.view.radius = lerp(glide.from.radius, glide.to.radius, t);
 			this.view.polar = lerp(glide.from.polar, glide.to.polar, t);
 			this.view.azimuth = lerp(glide.from.azimuth, glide.to.azimuth, t);
+			this.target = [
+				lerp(glide.fromTarget[0], glide.toTarget[0], t),
+				lerp(glide.fromTarget[1], glide.toTarget[1], t),
+				lerp(glide.fromTarget[2], glide.toTarget[2], t),
+			];
 			if (glide.progress >= 1) {
 				this.glide = null;
 				this.goalRadius = this.view.radius;
@@ -128,16 +156,31 @@ export class CameraRig {
 	}
 
 	/** The camera's position as [x, y, z], with y pointing up. */
-	position(): [number, number, number] {
+	position(): Point {
 		const { radius, polar, azimuth } = this.view;
 		return [
-			radius * Math.sin(polar) * Math.sin(azimuth),
-			radius * Math.cos(polar),
-			radius * Math.sin(polar) * Math.cos(azimuth),
+			this.target[0] + radius * Math.sin(polar) * Math.sin(azimuth),
+			this.target[1] + radius * Math.cos(polar),
+			this.target[2] + radius * Math.sin(polar) * Math.cos(azimuth),
 		];
 	}
 
-	/** A drag or zoom during the glide back takes over from it, where the camera is now. */
+	/** Starts a smooth flight to another view, taking the short way round. */
+	private startGlide(view: CameraView, target: Point, seconds: number): void {
+		this.glide = {
+			from: { ...this.view },
+			to: { ...view, azimuth: this.view.azimuth + shortestTurn(this.view.azimuth, view.azimuth) },
+			fromTarget: this.target,
+			toTarget: target,
+			seconds,
+			progress: 0,
+		};
+		this.pendingAzimuth = 0;
+		this.pendingPolar = 0;
+		this.goalRadius = view.radius;
+	}
+
+	/** A drag or zoom during a flight takes over from it, where the camera is now. */
 	private stopGlide(): void {
 		if (!this.glide) return;
 		this.glide = null;

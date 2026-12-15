@@ -8,7 +8,7 @@ import type { Galaxy } from '../galaxy-model';
 import type { GalaxyLayout } from '../galaxy/layout';
 import { CameraRig } from './camera-rig';
 import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
-import { pickPoint, wasClick, type PointerMoment } from './picking';
+import { pickPoint, wasClick, type PointerMoment, type ScreenPoint } from './picking';
 import { RenderLoop } from './render-loop';
 import { createNebula, createStars, NEBULA_RADIUS } from './sky';
 
@@ -21,7 +21,10 @@ const LABEL_GAP = 8;
 /** How quickly the galaxy slows to a stop while a star is hovered, and speeds up again after. */
 const HOVER_BRAKING = 6;
 
-/** Where a hovered star's name sits, relative to the star, in pixels. */
+/** How close the camera gets to a star it flies to. */
+const FLY_DISTANCE = 55;
+
+/** Where a star's name sits, relative to the star, in pixels. */
 const HOVER_LABEL_OFFSET = { x: 12, y: -8 };
 
 /** A window, including the observer classes that belong to it. */
@@ -52,7 +55,7 @@ export class SpaceScene {
 	/** The galaxy, once the vault has been read, and how far it has turned (in seconds). */
 	private galaxy: GalaxyObjects | null = null;
 	private galaxyTime = 0;
-	/** How fast galaxy time runs: 1 normally, easing to 0 while a star is hovered. */
+	/** How fast galaxy time runs: 1 normally, easing to 0 while the stars should hold still. */
 	private timeSpeed = 1;
 
 	/** The center note's name and stats, shown under the center sphere. */
@@ -66,6 +69,12 @@ export class SpaceScene {
 	private homeNote: number | null = null;
 	private hovered: number | null = null;
 	private readonly hoverLabel: HTMLElement;
+	/** The note whose name is on the hover label, if any. */
+	private named: number | null = null;
+	/** The notes a search found (best first), or null when there is no search. */
+	private matches: readonly number[] | null = null;
+	/** The note the camera flew to, until it goes back to the start view. */
+	private focused: number | null = null;
 	/** Where the mouse is over the picture, in CSS pixels, or null when it's elsewhere. */
 	private pointer: { x: number; y: number } | null = null;
 
@@ -143,7 +152,11 @@ export class SpaceScene {
 		this.noteNames = galaxy.notes.map((note) => note.name);
 		this.homeNote = layout.home;
 		this.hovered = null;
+		this.named = null;
 		this.hoverLabel.hide();
+		// Positions in the old galaxy mean nothing in the new one.
+		this.matches = null;
+		if (this.focused !== null) this.resetView();
 
 		if (label) {
 			this.labelName.setText(label.name);
@@ -153,6 +166,35 @@ export class SpaceScene {
 			this.label.hide();
 		}
 		if (this.hasSize) this.draw();
+	}
+
+	/**
+	 * Lights up the notes a search found (best first) and dims the rest, holding
+	 * the galaxy still meanwhile; null ends the search.
+	 */
+	setMatches(matches: readonly number[] | null): void {
+		this.matches = matches;
+		this.galaxy?.highlight(this.hovered, matches);
+	}
+
+	/** Flies the camera to a note's star and holds the galaxy still. */
+	flyTo(note: number): void {
+		this.timeSpeed = 0; // at once, so the star is still there on arrival
+		const position = this.galaxy?.notePosition(note, this.galaxyTime);
+		if (!position) return;
+		this.focused = note;
+		this.rig.flyTo(position, FLY_DISTANCE);
+	}
+
+	/** True if the camera flew to a star and hasn't gone back since. */
+	get isFocused(): boolean {
+		return this.focused !== null;
+	}
+
+	/** Glides back to the start view. */
+	resetView(): void {
+		this.focused = null;
+		this.rig.reset();
 	}
 
 	/** Stops drawing for good and frees the graphics memory: called when the tab closes. */
@@ -175,8 +217,10 @@ export class SpaceScene {
 
 	/** One frame: turn the galaxy and move the camera on, then draw. */
 	private frame(seconds: number): void {
-		// Stars drift, so the galaxy glides to a stop while one is hovered.
-		const targetSpeed = this.hovered === null ? 1 : 0;
+		// Stars drift, so the galaxy glides to a stop while one is hovered, during
+		// a search, and while the camera is at a star it flew to.
+		const holdStill = this.hovered !== null || this.matches !== null || this.focused !== null;
+		const targetSpeed = holdStill ? 0 : 1;
 		this.timeSpeed += (targetSpeed - this.timeSpeed) * (1 - Math.exp(-seconds * HOVER_BRAKING));
 		this.galaxyTime += seconds * this.timeSpeed;
 		this.rig.update(seconds);
@@ -187,7 +231,7 @@ export class SpaceScene {
 	private draw(): void {
 		const [x, y, z] = this.rig.position();
 		this.camera.position.set(x, y, z);
-		this.camera.lookAt(0, 0, 0);
+		this.camera.lookAt(...this.rig.target);
 		this.nebula.position.copy(this.camera.position);
 		this.galaxy?.update(
 			this.galaxyTime,
@@ -201,41 +245,46 @@ export class SpaceScene {
 
 	/**
 	 * Finds the star under the mouse (stars move, so this runs every frame) and,
-	 * when it changes, lights up its links and shows its name.
+	 * when it changes, lights up its links. Shows the name of that star, or else
+	 * of the star the camera flew to.
 	 */
 	private updateHover(): void {
 		if (!this.galaxy) return;
 		let found: number | null = null;
-		let at = { x: 0, y: 0 };
-		if (this.pointer && !this.dragged) {
-			const points = this.galaxy.screenPoints(
+		let points: ScreenPoint[] = [];
+		const mouse = this.dragged ? null : this.pointer;
+		if (mouse || this.focused !== null) {
+			points = this.galaxy.screenPoints(
 				this.galaxyTime,
 				this.camera,
 				this.width,
 				this.height,
 				this.pixelsPerUnit(),
 			);
-			found = pickPoint(points, this.pointer.x, this.pointer.y, this.hovered);
-			const point = points.find((p) => p.id === found);
-			if (point) at = point;
+			if (mouse) found = pickPoint(points, mouse.x, mouse.y, this.hovered);
 		}
 
 		if (found !== this.hovered) {
 			this.hovered = found;
-			this.galaxy.setHover(found);
+			this.galaxy.highlight(found, this.matches);
 			this.canvas.toggleClass('is-pointing', found !== null);
-			// The center note already has its name under the sphere.
-			if (found === null || found === this.homeNote) {
-				this.hoverLabel.hide();
-			} else {
-				this.hoverLabel.setText(this.noteNames[found] ?? '');
-				this.hoverLabel.show();
-			}
 		}
-		if (found !== null) {
+		this.showName(points.find((point) => point.id === (found ?? this.focused)));
+	}
+
+	/** Puts the name of a star next to it, or hides the name. */
+	private showName(star: ScreenPoint | undefined): void {
+		// The center note already has its name under the sphere.
+		const named = star?.visible && star.id !== this.homeNote ? star.id : null;
+		if (named !== this.named) {
+			this.named = named;
+			this.hoverLabel.setText(named === null ? '' : (this.noteNames[named] ?? ''));
+			this.hoverLabel.toggle(named !== null);
+		}
+		if (star && named !== null) {
 			this.hoverLabel.setCssProps({
-				'--galaxy-viewer-hover-x': `${(at.x + HOVER_LABEL_OFFSET.x).toFixed(1)}px`,
-				'--galaxy-viewer-hover-y': `${(at.y + HOVER_LABEL_OFFSET.y).toFixed(1)}px`,
+				'--galaxy-viewer-hover-x': `${(star.x + HOVER_LABEL_OFFSET.x).toFixed(1)}px`,
+				'--galaxy-viewer-hover-y': `${(star.y + HOVER_LABEL_OFFSET.y).toFixed(1)}px`,
 			});
 		}
 	}
@@ -244,6 +293,8 @@ export class SpaceScene {
 	private placeLabel(): void {
 		if (!this.galaxy) return;
 		this.center.set(0, 0, 0).project(this.camera);
+		// Near a star, the center can end up behind the camera.
+		this.label.toggleClass('is-behind', this.center.z > 1);
 		const x = ((this.center.x + 1) / 2) * this.width;
 		const y = ((1 - this.center.y) / 2) * this.height;
 		const sphereOnScreen = (SPHERE_RADIUS * this.pixelsPerUnit()) / this.camera.position.length();
@@ -322,8 +373,11 @@ export class SpaceScene {
 			this.dragged = false;
 			// Pressed and let go in about the same place, over a star: that's a click on it.
 			const released = { x: event.offsetX, y: event.offsetY, time: event.timeStamp };
-			if (event.type === 'pointerup' && pressedAt && wasClick(pressedAt, released) && this.hovered !== null) {
-				this.onSelect(this.hovered);
+			if (event.type === 'pointerup' && pressedAt && wasClick(pressedAt, released)) {
+				// Look again right now: a quick click or tap can come before the next frame.
+				this.pointer = { x: released.x, y: released.y };
+				this.updateHover();
+				if (this.hovered !== null) this.onSelect(this.hovered);
 			}
 			if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 			canvas.removeClass('is-dragging');
@@ -343,6 +397,6 @@ export class SpaceScene {
 			{ ...options, passive: false },
 		);
 
-		canvas.addEventListener('dblclick', () => this.rig.reset(), options);
+		canvas.addEventListener('dblclick', () => this.resetView(), options);
 	}
 }

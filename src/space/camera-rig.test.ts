@@ -117,3 +117,49 @@ test('isMoving is false once the camera has settled', () => {
 	run(rig, 3);
 	assert.equal(rig.isMoving(), false);
 });
+
+test('flying to a star ends up looking at it from close by', () => {
+	const rig = new CameraRig();
+	rig.flyTo([30, 1, 40], 45);
+	rig.update(FRAME);
+	assert.ok(Math.hypot(...rig.target) < 5, 'the flight should start gently, not jump');
+	run(rig, 4);
+	near(rig.target[0], 30);
+	near(rig.target[1], 1);
+	near(rig.target[2], 40);
+	const [x, y, z] = rig.position();
+	near(Math.hypot(x - 30, y - 1, z - 40), 45);
+	// From the outside, so the rest of the galaxy is behind the star.
+	assert.ok(Math.hypot(x, z) > Math.hypot(30, 40), 'the camera should be further out than the star');
+	assert.equal(rig.isMoving(), false);
+});
+
+test('after flying to a star, dragging and zooming go around that star', () => {
+	const rig = new CameraRig();
+	rig.flyTo([30, 1, 40], 45);
+	run(rig, 4);
+	rig.drag(200, 50);
+	run(rig, 3);
+	const [x, y, z] = rig.position();
+	near(Math.hypot(x - 30, y - 1, z - 40), 45);
+});
+
+test('reset after flying to a star looks at the center again', () => {
+	const rig = new CameraRig();
+	rig.flyTo([30, 1, 40], 45);
+	run(rig, 4);
+	rig.reset();
+	run(rig, 4);
+	near(Math.hypot(...rig.target), 0);
+	near(rig.view.radius, START_VIEW.radius);
+});
+
+test('flying to the center keeps the direction you were looking from', () => {
+	const rig = new CameraRig();
+	rig.drag(100, 0);
+	run(rig, 3);
+	const azimuth = rig.view.azimuth;
+	rig.flyTo([0, 0, 0], 45);
+	run(rig, 4);
+	near(rig.view.azimuth, azimuth);
+});
