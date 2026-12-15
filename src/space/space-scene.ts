@@ -8,7 +8,7 @@ import type { Galaxy } from '../galaxy-model';
 import type { GalaxyLayout } from '../galaxy/layout';
 import { CameraRig } from './camera-rig';
 import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
-import { pickPoint } from './picking';
+import { pickPoint, wasClick, type PointerMoment } from './picking';
 import { RenderLoop } from './render-loop';
 import { createNebula, createStars, NEBULA_RADIUS } from './sky';
 
@@ -81,10 +81,18 @@ export class SpaceScene {
 	private width = 0;
 	private height = 0;
 	private currentPixelRatio = 1;
-	/** The pointer that is dragging the camera, if any. */
+	/** The pointer that is dragging the camera, if any, where it went down, and whether it has moved since. */
 	private dragPointer: number | null = null;
+	private pressedAt: PointerMoment | null = null;
+	private dragged = false;
 
-	constructor(private readonly container: HTMLElement) {
+	/**
+	 * @param onSelect is called with a note (its position in `galaxy.notes`) when its star is clicked.
+	 */
+	constructor(
+		private readonly container: HTMLElement,
+		private readonly onSelect: (note: number) => void = () => {},
+	) {
 		// The tab may live in a pop-out window, so use that window, not the main one.
 		this.win = container.win as TabWindow;
 
@@ -199,7 +207,7 @@ export class SpaceScene {
 		if (!this.galaxy) return;
 		let found: number | null = null;
 		let at = { x: 0, y: 0 };
-		if (this.pointer && this.dragPointer === null) {
+		if (this.pointer && !this.dragged) {
 			const points = this.galaxy.screenPoints(
 				this.galaxyTime,
 				this.camera,
@@ -285,8 +293,9 @@ export class SpaceScene {
 			'pointerdown',
 			(event) => {
 				if (event.button !== 0 || this.dragPointer !== null) return;
-				this.pointer = null; // no hovering while dragging
 				this.dragPointer = event.pointerId;
+				this.pressedAt = { x: event.offsetX, y: event.offsetY, time: event.timeStamp };
+				this.dragged = false;
 				canvas.setPointerCapture(event.pointerId);
 				canvas.addClass('is-dragging');
 			},
@@ -295,14 +304,27 @@ export class SpaceScene {
 		canvas.addEventListener(
 			'pointermove',
 			(event) => {
-				if (event.pointerId === this.dragPointer) this.rig.drag(event.movementX, event.movementY);
-				else this.pointer = { x: event.offsetX, y: event.offsetY };
+				this.pointer = { x: event.offsetX, y: event.offsetY };
+				if (event.pointerId !== this.dragPointer) return;
+				this.rig.drag(event.movementX, event.movementY);
+				// Once the mouse really moves, it's a drag: stop hovering until it's let go.
+				if (this.pressedAt && !wasClick(this.pressedAt, { ...this.pointer, time: this.pressedAt.time })) {
+					this.dragged = true;
+				}
 			},
 			options,
 		);
 		const endDrag = (event: PointerEvent) => {
 			if (event.pointerId !== this.dragPointer) return;
+			const pressedAt = this.pressedAt;
 			this.dragPointer = null;
+			this.pressedAt = null;
+			this.dragged = false;
+			// Pressed and let go in about the same place, over a star: that's a click on it.
+			const released = { x: event.offsetX, y: event.offsetY, time: event.timeStamp };
+			if (event.type === 'pointerup' && pressedAt && wasClick(pressedAt, released) && this.hovered !== null) {
+				this.onSelect(this.hovered);
+			}
 			if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 			canvas.removeClass('is-dragging');
 		};

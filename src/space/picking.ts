@@ -43,3 +43,18 @@ export function pickPoint(
 	if (best !== null) return best;
 	return keep ? current : null;
 }
+
+/** Where and when (in ms) the mouse button went down or up. */
+export interface PointerMoment {
+	x: number;
+	y: number;
+	time: number;
+}
+
+/** A press and release this close together, in pixels and ms, counts as a click (not a drag). */
+const CLICK = { maxMove: 5, maxMs: 600 };
+
+/** True if a press and release make a click rather than a drag. */
+export function wasClick(down: PointerMoment, up: PointerMoment): boolean {
+	return Math.hypot(up.x - down.x, up.y - down.y) <= CLICK.maxMove && up.time - down.time <= CLICK.maxMs;
+}

@@ -92,3 +92,123 @@
 	pointer-events: none;
 	user-select: none;
 }
+
+/*
+ * The note panel: dark, see-through glass on the right, with a blurred
+ * background, a thin light border and rounded corners. It slides in when a
+ * star is clicked. Inside, Obsidian's own colours are swapped for light ones,
+ * so notes are readable on the dark glass in light and dark themes alike.
+ */
+.galaxy-viewer-panel {
+	--text-normal: rgba(255, 255, 255, 0.86);
+	--text-muted: rgba(255, 255, 255, 0.58);
+	--text-faint: rgba(255, 255, 255, 0.4);
+	--link-color: rgba(255, 255, 255, 0.92);
+	--link-color-hover: #fff;
+	--link-unresolved-color: rgba(255, 255, 255, 0.5);
+	--background-modifier-border: rgba(255, 255, 255, 0.12);
+	--code-background: rgba(255, 255, 255, 0.06);
+	position: absolute;
+	z-index: 3;
+	top: 16px;
+	right: 16px;
+	bottom: 16px;
+	width: min(420px, calc(100% - 32px));
+	display: flex;
+	flex-direction: column;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 14px;
+	background: rgba(14, 14, 18, 0.55);
+	backdrop-filter: blur(16px) saturate(120%);
+	box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+	color: var(--text-normal);
+	opacity: 0;
+	transform: translateX(14px);
+	pointer-events: none;
+	transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.galaxy-viewer-panel.is-open {
+	opacity: 1;
+	transform: none;
+	pointer-events: auto;
+}
+
+.galaxy-viewer-panel-header {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 18px 16px 4px 20px;
+}
+
+.galaxy-viewer-panel-title {
+	flex: 1;
+	font-size: 18px;
+	font-weight: 600;
+	line-height: 1.3;
+	color: #fff;
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-panel-close {
+	padding: 4px;
+	height: auto;
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.5);
+	cursor: pointer;
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-panel-close:hover {
+	color: #fff;
+}
+
+.galaxy-viewer-panel-meta {
+	padding: 0 20px 12px;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+	font-family: var(--font-monospace);
+	font-size: 10px;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: rgba(255, 255, 255, 0.42);
+}
+
+.galaxy-viewer-panel-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 6px 20px 14px;
+	font-size: 14px;
+	line-height: 1.6;
+	user-select: text;
+}
+
+.galaxy-viewer-panel-empty {
+	margin-top: 12px;
+	font-style: italic;
+	color: var(--text-faint);
+}
+
+.galaxy-viewer-panel-footer {
+	padding: 12px 20px 16px;
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-panel-open {
+	height: auto;
+	padding: 8px 14px;
+	border: 1px solid rgba(255, 255, 255, 0.2);
+	border-radius: 8px;
+	background: rgba(255, 255, 255, 0.07);
+	box-shadow: none;
+	font-family: var(--font-monospace);
+	font-size: 11px;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: rgba(255, 255, 255, 0.88);
+	cursor: pointer;
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-panel-open:hover {
+	background: rgba(255, 255, 255, 0.14);
+	color: #fff;
+}

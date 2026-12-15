@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickPoint, type ScreenPoint } from './picking';
+import { pickPoint, wasClick, type ScreenPoint } from './picking';
 
 const point = (id: number, x: number, y: number, radius = 10, visible = true): ScreenPoint => ({
 	id,
@@ -40,4 +40,16 @@ test('the hovered point stays hovered until the mouse moves clearly away', () =>
 	assert.equal(pickPoint(points, 129, 100, 1), 2);
 	// Far away: let go.
 	assert.equal(pickPoint(points, 100, 140, 1), null);
+});
+
+test('a press and release in about the same place is a click', () => {
+	assert.equal(wasClick({ x: 100, y: 100, time: 0 }, { x: 102, y: 101, time: 150 }), true);
+});
+
+test('moving the mouse while pressed is a drag, not a click', () => {
+	assert.equal(wasClick({ x: 100, y: 100, time: 0 }, { x: 130, y: 100, time: 150 }), false);
+});
+
+test('holding the button down for a long time is not a click', () => {
+	assert.equal(wasClick({ x: 100, y: 100, time: 0 }, { x: 100, y: 100, time: 2000 }), false);
 });

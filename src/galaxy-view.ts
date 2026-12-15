@@ -1,6 +1,8 @@
-import { ItemView } from 'obsidian';
+import { ItemView, Scope, type TFile } from 'obsidian';
 import { statsText, totalsText, type Galaxy } from './galaxy-model';
 import { layoutGalaxy } from './galaxy/layout';
+import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
+import { NotePanel } from './note-panel';
 import { readGalaxy } from './read-vault';
 import { SpaceScene, type CenterLabel } from './space/space-scene';
 
@@ -8,15 +10,18 @@ import { SpaceScene, type CenterLabel } from './space/space-scene';
 export const VIEW_TYPE_GALAXY = 'galaxy-viewer';
 
 /**
- * The galaxy tab: the vault as a 3D galaxy you can fly around, with its
- * totals in the top-left corner.
+ * The galaxy tab: the vault as a 3D galaxy you can fly around. Clicking a star
+ * shows its note in a glass panel on the right.
  */
 export class GalaxyView extends ItemView {
 	/** The small "104 notes · 6 orbits · 358 links" text. */
 	private totalsEl: HTMLElement | null = null;
-	/** The 3D scene, while the tab is open. */
+	/** The 3D scene and the note panel, while the tab is open. */
 	private space: SpaceScene | null = null;
-	/** The totals of the galaxy on show, to tell when the vault has changed. */
+	private panel: NotePanel | null = null;
+	/** The vault on show, its link lines, and its totals (to tell when the vault has changed). */
+	private galaxy: Galaxy | null = null;
+	private pairs: LinkPair[] = [];
 	private shownTotals = '';
 
 	getViewType(): string {
@@ -33,13 +38,22 @@ export class GalaxyView extends ItemView {
 		return 'orbit';
 	}
 
-	/** Called when the tab opens: sets up the 3D scene and shows the vault in it. */
+	/** Called when the tab opens: sets up the 3D scene and the panel, and shows the vault. */
 	async onOpen(): Promise<void> {
 		this.contentEl.empty();
 		this.contentEl.addClass('galaxy-viewer-space');
 		this.totalsEl = this.contentEl.createDiv({ cls: 'galaxy-viewer-totals' });
-		this.space = new SpaceScene(this.contentEl);
+		this.space = new SpaceScene(this.contentEl, (note) => this.showNote(note));
+		this.panel = new NotePanel(this.app, this.contentEl, (file) => this.showFile(file));
 		this.showVault();
+
+		// Keys that only work while this tab is active.
+		this.scope = new Scope(this.app.scope);
+		this.scope.register([], 'Escape', () => {
+			if (!this.panel?.isOpen) return true; // nothing to close: let Obsidian have the key
+			this.panel.hide();
+			return false;
+		});
 
 		// Obsidian may still be indexing links when the tab opens (for example
 		// right after the app starts), so look again each time it finishes.
@@ -50,6 +64,8 @@ export class GalaxyView extends ItemView {
 	async onClose(): Promise<void> {
 		this.space?.dispose();
 		this.space = null;
+		this.panel?.dispose();
+		this.panel = null;
 		this.contentEl.empty();
 		this.totalsEl = null;
 	}
@@ -60,9 +76,29 @@ export class GalaxyView extends ItemView {
 		const totals = totalsText(galaxy);
 		if (totals === this.shownTotals) return;
 		this.shownTotals = totals;
+		this.galaxy = galaxy;
+		this.pairs = linkPairs(galaxy.links);
 		this.totalsEl?.setText(totals);
 		const layout = layoutGalaxy(galaxy);
 		this.space?.setGalaxy(galaxy, layout, centerLabel(galaxy, layout.home));
+	}
+
+	/** Shows a note in the panel, by its position in `galaxy.notes`. */
+	private showNote(index: number): void {
+		const note = this.galaxy?.notes[index];
+		const file = note && this.app.vault.getFileByPath(note.path);
+		if (!note || !file || !this.panel) return;
+		void this.panel.show({
+			file,
+			folder: note.orbit,
+			links: linkedNotes(this.pairs, index).size,
+		});
+	}
+
+	/** Shows a note in the panel, by its file (used when a link in the panel is clicked). */
+	private showFile(file: TFile): void {
+		const index = this.galaxy?.notes.findIndex((note) => note.path === file.path) ?? -1;
+		if (index !== -1) this.showNote(index);
 	}
 }
 

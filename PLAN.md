@@ -43,9 +43,9 @@ Done when: from a distance, it looks like `reference/01-main-tilted-view.jpg`.
 Done when: I can see which notes are connected by hovering them.
 
 ## Milestone 5: Read notes
-- [ ] Clicking a star opens the glass note panel with the note's title and text.
-- [ ] A button in the panel opens the note in a normal Obsidian tab.
-- [ ] Esc closes the panel.
+- [x] Clicking a star opens the glass note panel with the note's title and text.
+- [x] A button in the panel opens the note in a normal Obsidian tab.
+- [x] Esc closes the panel.
 
 Done when: I can read any note without leaving the galaxy.
 
