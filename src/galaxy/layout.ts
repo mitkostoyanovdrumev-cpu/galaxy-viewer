@@ -1,0 +1,225 @@
+/**
+ * Where everything sits in the galaxy: the center note, one orbit per
+ * top-level folder, a star for every other note, and the dust belt. Sizes and
+ * spacing are worked out from the vault itself, so the galaxy grows with it.
+ * Plain math with no Three.js or Obsidian parts, so it can be tested on its own.
+ */
+import type { Galaxy } from '../galaxy-model';
+import { seededRandom } from '../space/starfield';
+
+export const LAYOUT = {
+	/** Notes in the vault's main folder sit within this distance of the center. */
+	coreRadius: 9,
+	/** The innermost orbit's distance from the center. */
+	firstOrbit: 22,
+	/** The usual distance between two orbits. */
+	orbitGap: 14,
+	/** Space between the belt and the orbits on either side of it. */
+	beltMargin: 8.4,
+	/** How wide the dust belt is. */
+	beltWidth: 20,
+	/** The least room along its orbit each star gets: a crowded orbit moves outwards. */
+	minArc: 4,
+	/** How far a star may sit off its orbit line, sideways and up or down. */
+	scatter: 1.6,
+	heightScatter: 0.9,
+	/** The galaxy is shrunk to fit if it would get bigger than this (the camera starts 215 away). */
+	maxRadius: 140,
+	/** Star size, from the least linked note to the most linked one. */
+	minStarSize: 1.3,
+	maxStarSize: 3.4,
+	/** How long the innermost orbit takes to go round once, in seconds. */
+	innerLapSeconds: 90,
+	/** How much slower outer orbits are: 0 would be all the same, 1.5 would be like planets. */
+	slowdown: 0.8,
+} as const;
+
+/** A note's star: where it sits, how it moves and how it looks. */
+export interface StarPlacement {
+	/** The note, as its position in `galaxy.notes`. */
+	note: number;
+	/** Its orbit, as its position in `layout.orbits`, or -1 for main-folder notes near the center. */
+	orbit: number;
+	/** Distance from the center, its angle around it at time 0, and height above the disc. */
+	radius: number;
+	angle: number;
+	height: number;
+	/** How fast it goes round, in radians per second. */
+	speed: number;
+	/** How many links it has, to or from other notes. */
+	links: number;
+	/** Size (in galaxy units) and brightness (0 to 1): both grow with links. */
+	size: number;
+	brightness: number;
+}
+
+/** A top-level folder's orbit. */
+export interface OrbitPlacement {
+	name: string;
+	radius: number;
+	/** How fast its stars go round, in radians per second. */
+	speed: number;
+	/** How many notes it holds. */
+	notes: number;
+}
+
+export interface GalaxyLayout {
+	/** The center note, as its position in `galaxy.notes`, or null for an empty vault. */
+	home: number | null;
+	orbits: OrbitPlacement[];
+	stars: StarPlacement[];
+	/** The dust belt's inner and outer edge. */
+	belt: { inner: number; outer: number };
+	/** The galaxy's outer edge. */
+	radius: number;
+}
+
+/** The center note: Home.md in the vault's main folder, or else the note with the most links. */
+export function pickHome(galaxy: Galaxy): number | null {
+	const home = galaxy.notes.findIndex(
+		(note) => note.orbit === null && note.name.toLowerCase() === 'home',
+	);
+	if (home !== -1) return home;
+
+	const links = countLinks(galaxy);
+	let best: number | null = null;
+	galaxy.notes.forEach((note, i) => {
+		if (best === null) {
+			best = i;
+			return;
+		}
+		const bestNote = galaxy.notes[best]!;
+		if (links[i]! > links[best]! || (links[i] === links[best] && note.path < bestNote.path)) {
+			best = i;
+		}
+	});
+	return best;
+}
+
+/** Works out where everything in the galaxy goes. */
+export function layoutGalaxy(galaxy: Galaxy): GalaxyLayout {
+	const home = pickHome(galaxy);
+	const links = countLinks(galaxy);
+
+	// The notes of each folder, leaving out the center note.
+	const members = new Map<string, number[]>();
+	galaxy.notes.forEach((note, i) => {
+		if (i === home || note.orbit === null) return;
+		const list = members.get(note.orbit) ?? [];
+		list.push(i);
+		members.set(note.orbit, list);
+	});
+
+	// Smaller folders go inside, so stars end up spread about evenly.
+	const folders = [...members.keys()].sort(
+		(a, b) => members.get(a)!.length - members.get(b)!.length || a.localeCompare(b),
+	);
+
+	// Orbit distances: the inner half, then the dust belt, then the outer half.
+	const innerCount = folders.length <= 1 ? folders.length : Math.ceil(folders.length / 2);
+	const radii: number[] = [];
+	let belt: { inner: number; outer: number } = {
+		inner: LAYOUT.firstOrbit,
+		outer: LAYOUT.firstOrbit + LAYOUT.beltWidth,
+	};
+	folders.forEach((folder, i) => {
+		const needed = (members.get(folder)!.length * LAYOUT.minArc) / (2 * Math.PI);
+		let radius: number;
+		if (i === 0) radius = LAYOUT.firstOrbit;
+		else if (i === innerCount) radius = belt.outer + LAYOUT.beltMargin;
+		else radius = radii[i - 1]! + LAYOUT.orbitGap;
+		radii.push(Math.max(radius, needed));
+		if (i === innerCount - 1) {
+			const inner = radii[i]! + LAYOUT.beltMargin;
+			belt = { inner, outer: inner + LAYOUT.beltWidth };
+		}
+	});
+
+	// Shrink everything to fit if the vault has grown very big.
+	const rawEdge = Math.max(radii[radii.length - 1] ?? 0, belt.outer) + LAYOUT.scatter;
+	const shrink = Math.min(1, LAYOUT.maxRadius / rawEdge);
+
+	const orbits: OrbitPlacement[] = folders.map((name, i) => ({
+		name,
+		radius: radii[i]! * shrink,
+		speed: orbitSpeed(radii[i]!),
+		notes: members.get(name)!.length,
+	}));
+
+	const mostLinks = Math.max(1, ...links);
+	const makeStar = (note: number, orbit: number, radius: number, angle: number, random: () => number): StarPlacement => {
+		const share = Math.sqrt(links[note]! / mostLinks);
+		return {
+			note,
+			orbit,
+			radius,
+			angle,
+			height: (random() * 2 - 1) * LAYOUT.heightScatter,
+			speed: orbitSpeed(radius / shrink),
+			links: links[note]!,
+			size: LAYOUT.minStarSize + (LAYOUT.maxStarSize - LAYOUT.minStarSize) * share,
+			brightness: 0.5 + 0.5 * share,
+		};
+	};
+
+	const stars: StarPlacement[] = [];
+	orbits.forEach((orbit, o) => {
+		// Spread the folder's notes evenly round the orbit, each nudged a little at random.
+		const notes = [...members.get(orbit.name)!].sort((a, b) =>
+			galaxy.notes[a]!.path.localeCompare(galaxy.notes[b]!.path),
+		);
+		const phase = seededRandom(hash(orbit.name))() * 2 * Math.PI;
+		notes.forEach((note, k) => {
+			const random = seededRandom(hash(galaxy.notes[note]!.path));
+			const angle = phase + (2 * Math.PI * (k + 0.5 + (random() - 0.5) * 0.6)) / notes.length;
+			const radius = orbit.radius + (random() * 2 - 1) * LAYOUT.scatter;
+			stars.push(makeStar(note, o, radius, angle, random));
+		});
+	});
+	galaxy.notes.forEach((note, i) => {
+		if (i === home || note.orbit !== null) return;
+		const random = seededRandom(hash(note.path));
+		const radius = LAYOUT.coreRadius * (0.55 + 0.45 * random());
+		stars.push(makeStar(i, -1, radius, random() * 2 * Math.PI, random));
+	});
+
+	return {
+		home,
+		orbits,
+		stars,
+		belt: { inner: belt.inner * shrink, outer: belt.outer * shrink },
+		radius: rawEdge * shrink,
+	};
+}
+
+/** Where a star is at a given time (in seconds), as [x, y, z] with y pointing up. */
+export function starPosition(star: StarPlacement, seconds: number): [number, number, number] {
+	const angle = star.angle + star.speed * seconds;
+	return [star.radius * Math.cos(angle), star.height, star.radius * Math.sin(angle)];
+}
+
+/** How fast something this far from the center goes round, in radians per second. */
+export function orbitSpeed(radius: number): number {
+	const ratio = LAYOUT.firstOrbit / Math.max(radius, LAYOUT.firstOrbit);
+	return ((2 * Math.PI) / LAYOUT.innerLapSeconds) * ratio ** LAYOUT.slowdown;
+}
+
+/** How many links each note has, to or from other notes. */
+function countLinks(galaxy: Galaxy): number[] {
+	const links = galaxy.notes.map(() => 0);
+	for (const link of galaxy.links) {
+		links[link.from]!++;
+		links[link.to]!++;
+	}
+	return links;
+}
+
+/** Turns text into a number (FNV-1a), so each note gets its own repeatable random numbers. */
+function hash(text: string): number {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return h >>> 0;
+}

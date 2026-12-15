@@ -28,11 +28,11 @@ Done when: the totals match my vault.
 Done when: I can fly around an empty starry sky smoothly.
 
 ## Milestone 3: The galaxy
-- [ ] The Home note is the center sphere, with its label and stats line.
-- [ ] There's one faint orbit per top-level folder, and each folder's notes are stars on its orbit.
-- [ ] Notes with more links are bigger, brighter stars.
-- [ ] Add the dust belt.
-- [ ] The galaxy rotates slowly, with inner orbits faster than outer ones.
+- [x] The Home note is the center sphere, with its label and stats line.
+- [x] There's one faint orbit per top-level folder, and each folder's notes are stars on its orbit.
+- [x] Notes with more links are bigger, brighter stars.
+- [x] Add the dust belt.
+- [x] The galaxy rotates slowly, with inner orbits faster than outer ones.
 
 Done when: from a distance, it looks like `reference/01-main-tilted-view.jpg`.
 

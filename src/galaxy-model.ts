@@ -80,6 +80,11 @@ export function totalsText(galaxy: Galaxy): string {
 	].join(' · ');
 }
 
+/** The stats line under the center sphere, e.g. "104 notes · 6 orbits". */
+export function statsText(galaxy: Galaxy): string {
+	return [countOf(galaxy.notes.length, 'note'), countOf(galaxy.orbits.length, 'orbit')].join(' · ');
+}
+
 /** "1 note", "2 notes", "0 notes". */
 function countOf(count: number, word: string): string {
 	return `${count} ${word}${count === 1 ? '' : 's'}`;

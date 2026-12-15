@@ -3,19 +3,32 @@
  * camera moves, keeps the picture sized to the tab, and only draws while the
  * tab can be seen.
  */
-import { PerspectiveCamera, Scene, WebGLRenderer } from 'three';
+import { PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import type { GalaxyLayout } from '../galaxy/layout';
 import { CameraRig } from './camera-rig';
+import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
 import { RenderLoop } from './render-loop';
 import { createNebula, createStars, NEBULA_RADIUS } from './sky';
 
 /** Never draw at more than twice the screen's pixel density: sharper isn't visible, just slower. */
 const MAX_PIXEL_RATIO = 2;
 
+/** Gap between the center sphere and its label, in pixels. */
+const LABEL_GAP = 8;
+
 /** A window, including the observer classes that belong to it. */
 type TabWindow = Window & {
 	ResizeObserver: typeof ResizeObserver;
 	IntersectionObserver: typeof IntersectionObserver;
 };
+
+/** What the center's label says. */
+export interface CenterLabel {
+	/** The center note's name. */
+	name: string;
+	/** The stats line under it, e.g. "104 notes · 6 orbits". */
+	stats: string;
+}
 
 export class SpaceScene {
 	private readonly win: TabWindow;
@@ -28,6 +41,16 @@ export class SpaceScene {
 	private readonly nebula;
 	private readonly loop: RenderLoop;
 
+	/** The galaxy, once the vault has been read, and how far it has turned (in seconds). */
+	private galaxy: GalaxyObjects | null = null;
+	private galaxyTime = 0;
+
+	/** The center note's name and stats, shown under the center sphere. */
+	private readonly label: HTMLElement;
+	private readonly labelName: HTMLElement;
+	private readonly labelStats: HTMLElement;
+	private readonly center = new Vector3();
+
 	/** Switches off every input listener at once when the scene is disposed. */
 	private readonly listeners = new AbortController();
 	private readonly resizeObserver: ResizeObserver;
@@ -36,6 +59,10 @@ export class SpaceScene {
 	/** Whether the tab is on screen, and whether it has any size. Drawing needs both. */
 	private onScreen = false;
 	private hasSize = false;
+	/** The tab's size in CSS pixels, and the screen's pixel density. */
+	private width = 0;
+	private height = 0;
+	private currentPixelRatio = 1;
 	/** The pointer that is dragging the camera, if any. */
 	private dragPointer: number | null = null;
 
@@ -44,9 +71,14 @@ export class SpaceScene {
 		this.win = container.win as TabWindow;
 
 		this.canvas = container.createEl('canvas', { cls: 'galaxy-viewer-canvas' });
-		container.prepend(this.canvas); // behind the totals text
+		container.prepend(this.canvas); // behind the text on top
 		this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: true });
 		this.renderer.setClearColor(0x020203, 1);
+
+		this.label = container.createDiv({ cls: 'galaxy-viewer-center-label' });
+		this.labelName = this.label.createDiv({ cls: 'galaxy-viewer-center-name' });
+		this.labelStats = this.label.createDiv({ cls: 'galaxy-viewer-center-stats' });
+		this.label.hide();
 
 		this.nebula = createNebula();
 		this.stars = createStars(this.pixelRatio());
@@ -72,12 +104,32 @@ export class SpaceScene {
 		this.listenToInput();
 	}
 
+	/** Shows this galaxy, replacing the one shown before (if any). */
+	setGalaxy(layout: GalaxyLayout, noteCount: number, label: CenterLabel | null): void {
+		if (this.galaxy) {
+			this.scene.remove(this.galaxy.group);
+			this.galaxy.dispose();
+		}
+		this.galaxy = new GalaxyObjects(layout, noteCount);
+		this.scene.add(this.galaxy.group);
+
+		if (label) {
+			this.labelName.setText(label.name);
+			this.labelStats.setText(label.stats);
+			this.label.show();
+		} else {
+			this.label.hide();
+		}
+		if (this.hasSize) this.draw();
+	}
+
 	/** Stops drawing for good and frees the graphics memory: called when the tab closes. */
 	dispose(): void {
 		this.loop.dispose();
 		this.listeners.abort();
 		this.resizeObserver.disconnect();
 		this.visibilityObserver.disconnect();
+		this.galaxy?.dispose();
 		this.stars.geometry.dispose();
 		this.stars.material.dispose();
 		this.nebula.geometry.dispose();
@@ -85,10 +137,12 @@ export class SpaceScene {
 		this.renderer.dispose();
 		this.renderer.forceContextLoss();
 		this.canvas.remove();
+		this.label.remove();
 	}
 
-	/** One frame: move the camera on, then draw. */
+	/** One frame: turn the galaxy and move the camera on, then draw. */
 	private frame(seconds: number): void {
+		this.galaxyTime += seconds;
 		this.rig.update(seconds);
 		this.draw();
 	}
@@ -98,7 +152,32 @@ export class SpaceScene {
 		this.camera.position.set(x, y, z);
 		this.camera.lookAt(0, 0, 0);
 		this.nebula.position.copy(this.camera.position);
+		this.galaxy?.update(
+			this.galaxyTime,
+			this.camera,
+			this.pixelsPerUnit() * this.currentPixelRatio,
+			this.currentPixelRatio,
+		);
 		this.renderer.render(this.scene, this.camera);
+		this.placeLabel();
+	}
+
+	/** Keeps the center's label just under the center sphere, wherever the camera is. */
+	private placeLabel(): void {
+		if (!this.galaxy) return;
+		this.center.set(0, 0, 0).project(this.camera);
+		const x = ((this.center.x + 1) / 2) * this.width;
+		const y = ((1 - this.center.y) / 2) * this.height;
+		const sphereOnScreen = (SPHERE_RADIUS * this.pixelsPerUnit()) / this.camera.position.length();
+		this.label.setCssProps({
+			'--galaxy-viewer-label-x': `${x.toFixed(1)}px`,
+			'--galaxy-viewer-label-y': `${(y + sphereOnScreen + LABEL_GAP).toFixed(1)}px`,
+		});
+	}
+
+	/** CSS pixels per galaxy unit, one unit away from the camera. */
+	private pixelsPerUnit(): number {
+		return this.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
 	}
 
 	/** Draw only while the tab is on screen and has a size. */
@@ -108,15 +187,15 @@ export class SpaceScene {
 
 	/** Matches the picture to the tab's size (also when moved to a screen with other pixel density). */
 	private resize(): void {
-		const width = this.container.clientWidth;
-		const height = this.container.clientHeight;
-		this.hasSize = width > 0 && height > 0;
+		this.width = this.container.clientWidth;
+		this.height = this.container.clientHeight;
+		this.hasSize = this.width > 0 && this.height > 0;
 		if (this.hasSize) {
-			const pixelRatio = this.pixelRatio();
-			this.renderer.setPixelRatio(pixelRatio);
-			this.renderer.setSize(width, height, false);
-			this.stars.material.uniforms.uPixelRatio!.value = pixelRatio;
-			this.camera.aspect = width / height;
+			this.currentPixelRatio = this.pixelRatio();
+			this.renderer.setPixelRatio(this.currentPixelRatio);
+			this.renderer.setSize(this.width, this.height, false);
+			this.stars.material.uniforms.uPixelRatio!.value = this.currentPixelRatio;
+			this.camera.aspect = this.width / this.height;
 			this.camera.updateProjectionMatrix();
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}

@@ -20,7 +20,7 @@ export interface CameraView {
 }
 
 /** The view the galaxy opens with, and that double-click goes back to: tilted towards you. */
-export const START_VIEW: Readonly<CameraView> = { radius: 180, polar: 1.15, azimuth: 0 };
+export const START_VIEW: Readonly<CameraView> = { radius: 215, polar: 1.15, azimuth: 0 };
 
 export const LIMITS = {
 	/** Closest and furthest the camera can get to the center. */
