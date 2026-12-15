@@ -54,6 +54,11 @@ export class NotePanel {
 		open.addEventListener('click', () => this.openInTab());
 	}
 
+	/** The note on show, or null when the panel is closed. */
+	get openFile(): TFile | null {
+		return this.isOpen ? this.file : null;
+	}
+
 	get isOpen(): boolean {
 		return this.el.hasClass('is-open');
 	}
@@ -64,6 +69,8 @@ export class NotePanel {
 		const text = await this.app.vault.cachedRead(note.file);
 		if (showing !== this.showCount) return; // another note was asked for meanwhile
 
+		// Showing the same note again, because it changed, keeps your place in it.
+		const scrollTop = this.openFile === note.file ? this.bodyEl.scrollTop : 0;
 		this.file = note.file;
 		this.titleEl.setText(note.file.basename);
 		this.metaEl.setText(noteMeta(note.folder, note.links));
@@ -72,7 +79,6 @@ export class NotePanel {
 		this.rendered = new Component();
 		this.rendered.load();
 		this.bodyEl.empty();
-		this.bodyEl.scrollTop = 0;
 		const frontmatterEnd = this.app.metadataCache.getFileCache(note.file)?.frontmatterPosition?.end.offset;
 		const body = noteBody(text, note.file.basename, frontmatterEnd);
 		if (body.trim() === '') {
@@ -80,6 +86,7 @@ export class NotePanel {
 		} else {
 			await MarkdownRenderer.render(this.app, body, this.bodyEl, note.file.path, this.rendered);
 		}
+		this.bodyEl.scrollTop = scrollTop;
 		this.el.addClass('is-open');
 	}
 

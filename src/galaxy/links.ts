@@ -33,3 +33,14 @@ export function linkedNotes(pairs: readonly LinkPair[], note: number): Set<numbe
 	}
 	return linked;
 }
+
+/** Up to this many lines, each one is drawn at full strength. */
+const PLENTY_OF_LINES = 400;
+
+/**
+ * How much fainter to draw each line when there are this many, from 1 (not at
+ * all) down towards 0: thousands of crossing lines would add up to a white blur.
+ */
+export function linkFaintness(lines: number): number {
+	return Math.min(1, (PLENTY_OF_LINES / Math.max(1, lines)) ** 0.75);
+}

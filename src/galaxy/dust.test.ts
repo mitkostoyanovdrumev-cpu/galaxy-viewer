@@ -43,3 +43,10 @@ test('each particle goes round at the speed for its distance', () => {
 test('the same belt always gives the same dust', () => {
 	assert.deepEqual(makeDust(BELT, 104), makeDust(BELT, 104));
 });
+
+test('in a narrower belt the specks are smaller, so it does not turn solid white', () => {
+	const average = (values: Float32Array) => values.reduce((a, b) => a + b, 0) / values.length;
+	const wide = average(makeDust({ inner: 60, outer: 80 }, 104).size);
+	const narrow = average(makeDust({ inner: 60, outer: 70 }, 104).size);
+	assert.ok(Math.abs(narrow / wide - 0.5) < 0.01);
+});

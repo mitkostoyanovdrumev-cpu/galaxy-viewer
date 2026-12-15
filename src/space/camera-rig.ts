@@ -93,6 +93,14 @@ export class CameraRig {
 		this.lookFrom(START_VIEW);
 	}
 
+	/** Goes to another view of the center at once, without gliding. */
+	jumpTo(view: CameraView): void {
+		this.startGlide(view, [0, 0, 0], 0);
+		this.glide = null;
+		Object.assign(this.view, view);
+		this.target = [0, 0, 0];
+	}
+
 	/** Glides to another view of the center, taking the short way round. */
 	lookFrom(view: CameraView): void {
 		this.startGlide(view, [0, 0, 0], LIMITS.resetSeconds);

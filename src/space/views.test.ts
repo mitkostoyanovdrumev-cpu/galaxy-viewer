@@ -27,3 +27,13 @@ test('side looks almost along the disc', () => {
 	const { polar } = cameraFor('side', 116, 1.6);
 	assert.ok(polar > 1.4 && polar < Math.PI / 2);
 });
+
+test('tilted and side move back for a very big galaxy or a narrow tab', () => {
+	for (const name of ['tilted', 'side'] as const) {
+		const normal = cameraFor(name, 116, 1.6).radius;
+		assert.ok(cameraFor(name, 140, 1.6).radius > normal * 1.1);
+		assert.ok(cameraFor(name, 116, 0.8).radius > normal * 1.5);
+		assert.ok(cameraFor(name, 140, 0.2).radius <= LIMITS.maxRadius);
+		assert.equal(cameraFor(name, 30, 1.6).radius, normal);
+	}
+});

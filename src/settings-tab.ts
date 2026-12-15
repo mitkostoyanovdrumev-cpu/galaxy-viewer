@@ -1,0 +1,52 @@
+import { PluginSettingTab, Setting, type App } from 'obsidian';
+import type GalaxyViewerPlugin from './main';
+import { BRIGHTNESS, ROTATION_SPEED, type Quality } from './settings';
+
+/** The plugin's page in Obsidian's settings. Changes show in an open galaxy right away. */
+// Obsidian 1.13 and later can also search settings that are described as data. We support
+// versions from before that, so this is the classic kind (the linter only warns about it).
+export class GalaxySettingTab extends PluginSettingTab {
+	constructor(
+		app: App,
+		private readonly plugin: GalaxyViewerPlugin,
+	) {
+		super(app, plugin);
+	}
+
+	display(): void {
+		const { containerEl, plugin } = this;
+		containerEl.empty();
+
+		new Setting(containerEl)
+			.setName('Brightness')
+			.setDesc('How bright the stars, lines and dust are.')
+			.addSlider((slider) =>
+				slider
+					.setLimits(BRIGHTNESS.min, BRIGHTNESS.max, BRIGHTNESS.step)
+					.setValue(plugin.settings.brightness)
+					.setDynamicTooltip()
+					.onChange((brightness) => plugin.changeSettings({ brightness })),
+			);
+
+		new Setting(containerEl)
+			.setName('Rotation speed')
+			.setDesc('How fast the galaxy turns. All the way to the left, it stands still.')
+			.addSlider((slider) =>
+				slider
+					.setLimits(ROTATION_SPEED.min, ROTATION_SPEED.max, ROTATION_SPEED.step)
+					.setValue(plugin.settings.rotationSpeed)
+					.setDynamicTooltip()
+					.onChange((rotationSpeed) => plugin.changeSettings({ rotationSpeed })),
+			);
+
+		new Setting(containerEl)
+			.setName('Quality')
+			.setDesc('Low leaves out the glow and some of the dust. Choose it if the galaxy stutters.')
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOptions({ high: 'High', low: 'Low' })
+					.setValue(plugin.settings.quality)
+					.onChange((quality) => plugin.changeSettings({ quality: quality as Quality })),
+			);
+	}
+}

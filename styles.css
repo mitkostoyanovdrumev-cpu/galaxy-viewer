@@ -8,6 +8,7 @@
 	position: relative;
 	padding: 0;
 	overflow: hidden;
+	container-type: inline-size; /* lets the text adapt to the width of the tab */
 	background-color: #000;
 }
 
@@ -335,4 +336,11 @@
 
 .galaxy-viewer-key-name {
 	color: rgba(255, 255, 255, 0.78);
+}
+
+/* In a narrow tab, the totals move below the search box. */
+@container (max-width: 880px) {
+	.galaxy-viewer-totals {
+		top: 60px;
+	}
 }

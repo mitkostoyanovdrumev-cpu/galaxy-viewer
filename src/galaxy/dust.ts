@@ -3,7 +3,7 @@
  * outer orbits, like an asteroid belt. Plain numbers with no Three.js parts,
  * so they can be tested on their own.
  */
-import { orbitSpeed } from './layout';
+import { LAYOUT, orbitSpeed } from './layout';
 import { seededRandom } from '../space/starfield';
 
 export const DUST = {
@@ -36,10 +36,13 @@ export function dustCount(notes: number): number {
 	return Math.min(DUST.maxParticles, DUST.minParticles + DUST.perNote * notes);
 }
 
-/** Makes the belt's particles. The same belt always gives the same dust. */
-export function makeDust(belt: { inner: number; outer: number }, notes: number, seed = 2): DustData {
-	const count = dustCount(notes);
-	const random = seededRandom(seed);
+/**
+ * Makes the belt's particles. The same belt always gives the same dust.
+ * @param share how much of the dust to make, from 0 to 1.
+ */
+export function makeDust(belt: { inner: number; outer: number }, notes: number, share = 1): DustData {
+	const count = Math.round(dustCount(notes) * share);
+	const random = seededRandom(2);
 	const data: DustData = {
 		radius: new Float32Array(count),
 		angle: new Float32Array(count),
@@ -48,6 +51,8 @@ export function makeDust(belt: { inner: number; outer: number }, notes: number, 
 		size: new Float32Array(count),
 		brightness: new Float32Array(count),
 	};
+	// In a galaxy that was shrunk to fit, the belt is narrower and needs smaller specks.
+	const scale = Math.min(1, (belt.outer - belt.inner) / LAYOUT.beltWidth);
 	const middle = (belt.inner + belt.outer) / 2;
 	const halfWidth = (belt.outer - belt.inner) / 2;
 
@@ -60,7 +65,7 @@ export function makeDust(belt: { inner: number; outer: number }, notes: number, 
 		// Thickest in the middle of the band, thinning towards its edges.
 		data.height[i] = (random() * 2 - 1) * DUST.thickness * (1 - Math.abs(across) * 0.7);
 		data.speed[i] = orbitSpeed(radius);
-		data.size[i] = DUST.minSize + (DUST.maxSize - DUST.minSize) * random() ** 3;
+		data.size[i] = (DUST.minSize + (DUST.maxSize - DUST.minSize) * random() ** 3) * scale;
 		data.brightness[i] = DUST.minBrightness + (DUST.maxBrightness - DUST.minBrightness) * random() ** 1.5;
 	}
 	return data;

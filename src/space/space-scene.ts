@@ -3,18 +3,24 @@
  * camera moves, keeps the picture sized to the tab, and only draws while the
  * tab can be seen.
  */
-import { PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import { LinearSRGBColorSpace, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import type { Galaxy } from '../galaxy-model';
 import type { GalaxyLayout } from '../galaxy/layout';
+import type { GalaxySettings, Quality } from '../settings';
 import { CameraRig } from './camera-rig';
-import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
+import { Comet } from './comet';
+import { GalaxyObjects, MIDDLE, SPHERE_RADIUS } from './galaxy-objects';
+import { Glow } from './glow';
 import { pickPoint, wasClick, type PointerMoment, type ScreenPoint } from './picking';
 import { RenderLoop } from './render-loop';
 import { cameraFor, FIELD_OF_VIEW, type ViewName } from './views';
-import { createNebula, createStars, NEBULA_RADIUS } from './sky';
+import { createNebula, createStars, NEBULA_RADIUS, type Nebula } from './sky';
 
-/** Never draw at more than twice the screen's pixel density: sharper isn't visible, just slower. */
-const MAX_PIXEL_RATIO = 2;
+/** What the quality setting changes. More than twice the screen's pixel density isn't visible, just slower. */
+const QUALITY = {
+	high: { maxPixelRatio: 2, dustShare: 1, glow: true },
+	low: { maxPixelRatio: 1, dustShare: 0.4, glow: false },
+} as const;
 
 /** How far the picture is shifted up, as a share of its height, to leave room for the key bar. */
 const SHIFT_UP = 0.06;
@@ -83,8 +89,19 @@ export class SpaceScene {
 	private readonly camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.5, NEBULA_RADIUS * 2);
 	private readonly rig = new CameraRig();
 	private readonly stars;
-	private readonly nebula;
+	private readonly nebula: Nebula;
+	private readonly comet: Comet;
 	private readonly loop: RenderLoop;
+
+	/** From the settings. The brightness is shared by everything that is drawn. */
+	private readonly brightness = { value: 1 };
+	private rotationSpeed = 1;
+	private quality: Quality;
+	/** Draws the glow, when the quality is high. */
+	private glow: Glow | null = null;
+
+	/** What is on show, to show it again when the quality changes. */
+	private shown: { galaxy: Galaxy; layout: GalaxyLayout; label: CenterLabel | null } | null = null;
 
 	/** The galaxy, once the vault has been read, and how far it has turned (in seconds). */
 	private galaxy: GalaxyObjects | null = null;
@@ -130,6 +147,8 @@ export class SpaceScene {
 	/** Whether the tab is on screen, and whether it has any size. Drawing needs both. */
 	private onScreen = false;
 	private hasSize = false;
+	/** Whether the camera has been put in its starting place. */
+	private placed = false;
 	/** The tab's size in CSS pixels, and the screen's pixel density. */
 	private width = 0;
 	private height = 0;
@@ -144,6 +163,7 @@ export class SpaceScene {
 	 */
 	constructor(
 		private readonly container: HTMLElement,
+		settings: GalaxySettings,
 		private readonly onSelect: (note: number) => void = () => {},
 	) {
 		// The tab may live in a pop-out window, so use that window, not the main one.
@@ -153,6 +173,12 @@ export class SpaceScene {
 		container.prepend(this.canvas); // behind the text on top
 		this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: true });
 		this.renderer.setClearColor(0x020203, 1);
+		// Our shaders already work in screen colours, so nothing needs converting.
+		this.renderer.outputColorSpace = LinearSRGBColorSpace;
+		this.brightness.value = settings.brightness;
+		this.rotationSpeed = settings.rotationSpeed;
+		this.quality = settings.quality;
+		this.glow = this.createGlow();
 
 		this.label = container.createDiv({ cls: 'galaxy-viewer-center-label' });
 		this.labelName = this.label.createDiv({ cls: 'galaxy-viewer-center-name' });
@@ -161,9 +187,10 @@ export class SpaceScene {
 		this.hoverLabel = container.createDiv({ cls: 'galaxy-viewer-hover-label' });
 		this.hoverLabel.hide();
 
-		this.nebula = createNebula();
-		this.stars = createStars(this.pixelRatio());
-		this.scene.add(this.nebula, this.stars);
+		this.nebula = createNebula(this.renderer, this.brightness);
+		this.stars = createStars(this.pixelRatio(), this.brightness);
+		this.comet = new Comet(this.brightness);
+		this.scene.add(this.nebula.mesh, this.stars, this.comet.line);
 
 		this.loop = new RenderLoop(
 			{
@@ -185,20 +212,59 @@ export class SpaceScene {
 		this.listenToInput();
 	}
 
+	private createGlow(): Glow | null {
+		return QUALITY[this.quality].glow ? new Glow(this.renderer, this.scene, this.camera) : null;
+	}
+
+	/** Takes over changed settings right away. */
+	applySettings({ brightness, rotationSpeed, quality }: GalaxySettings): void {
+		this.brightness.value = brightness;
+		this.rotationSpeed = rotationSpeed;
+		if (quality === this.quality) return;
+
+		this.quality = quality;
+		this.glow?.dispose();
+		this.glow = this.createGlow();
+		this.resize();
+		if (this.shown) {
+			// The same galaxy again, with more or less dust.
+			const { galaxy, layout, label } = this.shown;
+			this.setGalaxy(galaxy, layout, label, galaxy.notes.map((_, i) => i), true);
+		}
+	}
+
 	/**
 	 * Shows this galaxy, replacing the one shown before (if any).
-	 * @param glide true if it's the same vault grouped another way: the stars
-	 * then glide to their new orbits.
+	 * @param origins for each note, its position in the galaxy shown before, or
+	 * null if it's new. The stars then glide from their old places to their new
+	 * ones, and new notes fly out from the middle. Without it, they just appear.
+	 * @param stay true to keep the camera at the star it flew to.
 	 */
-	setGalaxy(galaxy: Galaxy, layout: GalaxyLayout, label: CenterLabel | null, glide = false): void {
+	setGalaxy(
+		galaxy: Galaxy,
+		layout: GalaxyLayout,
+		label: CenterLabel | null,
+		origins: readonly (number | null)[] | null = null,
+		stay = false,
+	): void {
 		this.stopTour();
 		this.stopTimelapse();
-		const from = glide && this.galaxy ? this.galaxy.currentPlaces(this.galaxyTime) : null;
+		const before = this.shown?.layout;
+		const places = origins && this.galaxy ? this.galaxy.currentPlaces(this.galaxyTime) : null;
+		const from = places && origins ? origins.map((old) => (old === null ? MIDDLE : places[old])) : null;
+		const wasAt = this.focused === null ? null : this.galaxy?.notePosition(this.focused, this.galaxyTime);
+		const focused = stay && origins && this.focused !== null ? origins.indexOf(this.focused) : -1;
+		this.shown = { galaxy, layout, label };
 		if (this.galaxy) {
 			this.scene.remove(this.galaxy.group);
 			this.galaxy.dispose();
 		}
-		this.galaxy = new GalaxyObjects(galaxy, layout, from);
+		this.galaxy = new GalaxyObjects(galaxy, layout, {
+			brightness: this.brightness,
+			dustShare: QUALITY[this.quality].dustShare,
+			from,
+			fadeIn: !before || !sameOrbits(before, layout),
+		});
 		this.galaxyRadius = layout.radius;
 		this.beltInner = layout.belt.inner;
 		this.scene.add(this.galaxy.group);
@@ -210,7 +276,14 @@ export class SpaceScene {
 		this.hoverLabel.hide();
 		// Positions in the old galaxy mean nothing in the new one.
 		this.matches = null;
-		if (this.focused !== null) this.resetView();
+		if (focused !== -1) {
+			this.focused = focused;
+			const nowAt = this.galaxy.notePosition(focused, this.galaxyTime);
+			const moved = wasAt && nowAt ? Math.hypot(...wasAt.map((v, i) => v - nowAt[i]!)) : 0;
+			if (moved > 0.5) this.flyTo(focused); // follow it to its new place
+		} else if (this.focused !== null) {
+			this.resetView();
+		}
 
 		if (label) {
 			this.labelName.setText(label.name);
@@ -219,7 +292,8 @@ export class SpaceScene {
 		} else {
 			this.label.hide();
 		}
-		if (this.hasSize) this.draw();
+		if (this.placed) this.draw();
+		else this.resize();
 	}
 
 	/**
@@ -349,8 +423,9 @@ export class SpaceScene {
 		this.galaxy?.dispose();
 		this.stars.geometry.dispose();
 		this.stars.material.dispose();
-		this.nebula.geometry.dispose();
-		this.nebula.material.dispose();
+		this.nebula.dispose();
+		this.comet.dispose();
+		this.glow?.dispose();
 		this.renderer.dispose();
 		this.renderer.forceContextLoss();
 		this.canvas.remove();
@@ -365,11 +440,12 @@ export class SpaceScene {
 		const holdStill = this.hovered !== null || this.matches !== null || this.focused !== null;
 		const targetSpeed = holdStill ? 0 : 1;
 		this.timeSpeed += (targetSpeed - this.timeSpeed) * (1 - Math.exp(-seconds * HOVER_BRAKING));
-		this.galaxyTime += seconds * this.timeSpeed;
+		this.galaxyTime += seconds * this.timeSpeed * this.rotationSpeed;
 		this.rig.update(seconds);
 		this.updateTour(seconds);
 		this.updateTimelapse(seconds);
 		this.galaxy?.advance(seconds);
+		this.comet.update(seconds, this.galaxyRadius);
 		this.updateHover();
 		this.draw();
 	}
@@ -378,14 +454,15 @@ export class SpaceScene {
 		const [x, y, z] = this.rig.position();
 		this.camera.position.set(x, y, z);
 		this.camera.lookAt(...this.rig.target);
-		this.nebula.position.copy(this.camera.position);
+		this.nebula.mesh.position.copy(this.camera.position);
 		this.galaxy?.update(
 			this.galaxyTime,
 			this.camera,
 			this.pixelsPerUnit() * this.currentPixelRatio,
 			this.currentPixelRatio,
 		);
-		this.renderer.render(this.scene, this.camera);
+		if (this.glow) this.glow.render();
+		else this.renderer.render(this.scene, this.camera);
 		this.placeLabel();
 	}
 
@@ -501,18 +578,24 @@ export class SpaceScene {
 			this.currentPixelRatio = this.pixelRatio();
 			this.renderer.setPixelRatio(this.currentPixelRatio);
 			this.renderer.setSize(this.width, this.height, false);
+			this.glow?.setSize(this.width, this.height, this.currentPixelRatio);
 			this.stars.material.uniforms.uPixelRatio!.value = this.currentPixelRatio;
 			this.camera.aspect = this.width / this.height;
 			this.camera.setViewOffset(
 				this.width, this.height, 0, this.height * SHIFT_UP, this.width, this.height,
 			); // also updates the camera's projection
+			if (!this.placed && this.galaxy) {
+				// The first time there is something to see: start where the whole galaxy fits.
+				this.placed = true;
+				this.rig.jumpTo(cameraFor('tilted', this.galaxyRadius, this.camera.aspect));
+			}
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}
 		this.updateDrawing();
 	}
 
 	private pixelRatio(): number {
-		return Math.min(this.win.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+		return Math.min(this.win.devicePixelRatio || 1, QUALITY[this.quality].maxPixelRatio);
 	}
 
 	/** Drag to orbit, wheel to zoom, double-click to go back to the start view. */
@@ -581,4 +664,14 @@ export class SpaceScene {
 
 		canvas.addEventListener('dblclick', () => this.resetView(), options);
 	}
+}
+
+/** True if the orbit lines and the dust belt are in the same places in both. */
+function sameOrbits(a: GalaxyLayout, b: GalaxyLayout): boolean {
+	return (
+		a.belt.inner === b.belt.inner &&
+		a.belt.outer === b.belt.outer &&
+		a.orbits.length === b.orbits.length &&
+		a.orbits.every((orbit, i) => orbit.radius === b.orbits[i]!.radius)
+	);
 }

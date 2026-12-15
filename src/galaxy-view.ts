@@ -1,5 +1,6 @@
-import { ItemView, Scope, type TFile } from 'obsidian';
+import { debounce, ItemView, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
 import { totalsText, type Galaxy } from './galaxy-model';
+import { carryOver, RenameLog, sameGalaxy } from './galaxy/changes';
 import { groupingStats, nextGrouping, type Grouping } from './galaxy/grouping';
 import { layoutGalaxy } from './galaxy/layout';
 import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
@@ -9,11 +10,15 @@ import { NotePanel } from './note-panel';
 import { readGalaxy } from './read-vault';
 import { findMatches } from './search';
 import { SearchBox } from './search-box';
+import type { GalaxySettings } from './settings';
 import { SpaceScene, type CenterLabel } from './space/space-scene';
 import { nextView, type ViewName } from './space/views';
 
 /** The type name Obsidian uses for galaxy tabs. */
 export const VIEW_TYPE_GALAXY = 'galaxy-viewer';
+
+/** How long the vault has to be quiet before the galaxy follows a change, in ms. */
+const SETTLE_MS = 350;
 
 const GROUPING_CAPTIONS: Record<Grouping, string> = {
 	folders: 'Grouped by folder',
@@ -44,12 +49,30 @@ export class GalaxyView extends ItemView {
 	private grouping: Grouping = 'folders';
 	/** The notes the search found, best first. */
 	private matches: number[] = [];
-	/** The vault on show, its link lines, and its totals (to tell when the vault has changed). */
+	/** The vault on show and its link lines. */
 	private galaxy: Galaxy | null = null;
 	private pairs: LinkPair[] = [];
-	private shownTotals = '';
+	/** Notes that were renamed or moved since then. */
+	private readonly renames = new RenameLog();
+	/** These follow changes in the vault, once they have stopped coming for a moment. */
+	private readonly followVault = debounce(() => this.showVault(), SETTLE_MS, true);
+	private readonly followNote = debounce(() => this.refreshPanel(), SETTLE_MS, true);
 	/** The center note, as its position in `galaxy.notes`. */
 	private home: number | null = null;
+
+	constructor(
+		leaf: WorkspaceLeaf,
+		private settings: GalaxySettings,
+	) {
+		super(leaf);
+	}
+
+	/** Takes over changed settings right away. */
+	applySettings(settings: GalaxySettings): void {
+		this.settings = settings;
+		this.space?.applySettings(settings);
+		this.runSearch(); // lights up its matches again if the galaxy was redrawn
+	}
 
 	getViewType(): string {
 		return VIEW_TYPE_GALAXY;
@@ -70,7 +93,7 @@ export class GalaxyView extends ItemView {
 		this.contentEl.empty();
 		this.contentEl.addClass('galaxy-viewer-space');
 		this.totalsEl = this.contentEl.createDiv({ cls: 'galaxy-viewer-totals' });
-		this.space = new SpaceScene(this.contentEl, (note) => this.showNote(note));
+		this.space = new SpaceScene(this.contentEl, this.settings, (note) => this.showNote(note));
 		this.panel = new NotePanel(this.app, this.contentEl, (file) => this.showFile(file));
 		this.search = new SearchBox(this.contentEl, {
 			onType: () => this.runSearch(),
@@ -95,13 +118,33 @@ export class GalaxyView extends ItemView {
 		this.registerKey('A', () => this.toggleTour());
 		this.registerKey('T', () => this.toggleTimelapse());
 
-		// Obsidian may still be indexing links when the tab opens (for example
-		// right after the app starts), so look again each time it finishes.
-		this.registerEvent(this.app.metadataCache.on('resolved', () => this.showVault()));
+		// Follow the vault as it changes. Obsidian says "resolved" each time it has
+		// finished indexing links, also right after the app starts.
+		const { metadataCache, vault } = this.app;
+		const follow = () => {
+			this.followVault();
+		};
+		this.registerEvent(metadataCache.on('resolved', follow));
+		this.registerEvent(metadataCache.on('changed', follow));
+		this.registerEvent(vault.on('create', follow));
+		this.registerEvent(vault.on('delete', follow));
+		this.registerEvent(
+			vault.on('rename', (file, oldPath) => {
+				this.renames.add(oldPath, file.path);
+				follow();
+			}),
+		);
+		this.registerEvent(
+			vault.on('modify', (file) => {
+				if (file === this.panel?.openFile) this.followNote();
+			}),
+		);
 	}
 
 	/** Called when the tab closes: stops drawing and frees everything onOpen made. */
 	async onClose(): Promise<void> {
+		this.followVault.cancel();
+		this.followNote.cancel();
 		this.space?.dispose();
 		this.space = null;
 		this.panel?.dispose();
@@ -126,32 +169,44 @@ export class GalaxyView extends ItemView {
 	/** Reads the vault and shows it, unless nothing has changed since last time. */
 	private showVault(): void {
 		const galaxy = readGalaxy(this.app);
-		const totals = totalsText(galaxy);
-		if (totals === this.shownTotals) return;
-		this.shownTotals = totals;
+		const before = this.galaxy;
+		if (before && sameGalaxy(before, galaxy)) return;
+		const paths = (shown: Galaxy) => shown.notes.map((note) => note.path);
+		const origins = before ? carryOver(paths(before), paths(galaxy), this.renames) : null;
+		this.renames.clear();
 		this.galaxy = galaxy;
 		this.pairs = linkPairs(galaxy.links);
-		this.totalsEl?.setText(totals);
-		this.arrange(false);
+		this.totalsEl?.setText(totalsText(galaxy));
+		this.arrange(origins, true);
+		this.refreshPanel();
+	}
+
+	/** Shows the open note again after something changed, or closes the panel if the note is gone. */
+	private refreshPanel(): void {
+		const file = this.panel?.openFile;
+		if (!file) return;
+		if (this.app.vault.getFileByPath(file.path)) this.showFile(file);
+		else this.panel?.hide();
 	}
 
 	/**
 	 * Lays the vault out with the current grouping and shows it.
-	 * @param glide true if only the grouping changed: the stars then glide to their new orbits.
+	 * @param origins where each note was in the galaxy shown before, to glide from (see SpaceScene).
+	 * @param stay true to keep the camera at the star it flew to.
 	 */
-	private arrange(glide: boolean): void {
+	private arrange(origins: (number | null)[] | null, stay: boolean): void {
 		if (!this.galaxy) return;
 		const layout = layoutGalaxy(this.galaxy, this.grouping);
 		this.home = layout.home;
 		const label = centerLabel(this.galaxy, layout.home, this.grouping);
-		this.space?.setGalaxy(this.galaxy, layout, label, glide);
+		this.space?.setGalaxy(this.galaxy, layout, label, origins, stay);
 		this.runSearch(); // a search that was on carries on in the new galaxy
 	}
 
 	/** G: folders → tags → none. */
 	private changeGrouping(): void {
 		this.grouping = nextGrouping(this.grouping);
-		this.arrange(true);
+		this.arrange(this.galaxy?.notes.map((_, i) => i) ?? null, false);
 		this.hud?.flash(GROUPING_CAPTIONS[this.grouping]);
 	}
 

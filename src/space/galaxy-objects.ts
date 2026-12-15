@@ -16,13 +16,14 @@ import {
 	Points,
 	ShaderMaterial,
 	SphereGeometry,
+	type IUniform,
 	type PerspectiveCamera,
 	Vector3,
 } from 'three';
 import type { Galaxy } from '../galaxy-model';
 import { makeDust } from '../galaxy/dust';
-import { starPosition, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
-import { linkedNotes, linkPairs, type LinkPair } from '../galaxy/links';
+import { starPosition, starScaleFor, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
+import { linkedNotes, linkFaintness, linkPairs, type LinkPair } from '../galaxy/links';
 import { appearanceOrder } from '../galaxy/modes';
 import type { Point } from './camera-rig';
 import type { ScreenPoint } from './picking';
@@ -46,7 +47,10 @@ const REGROUP_SECONDS = 1.8;
 const ALL_SHOWN = 1e9;
 
 /** A place on an orbit: all the shader needs to work out where something is. */
-type Place = Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>;
+export type Place = Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>;
+
+/** The very middle, where new notes fly out from. */
+export const MIDDLE: Place = { radius: 0, angle: 0, height: 0, speed: 0 };
 
 /**
  * Shared by the shaders of everything that turns: where it is at the current
@@ -92,6 +96,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	attribute float aHighlight; // 0: dimmed, 1: lit, 2: lit and bigger (only matters while highlighting)
 	uniform float uHovering;    // 1 while highlighting: a star is hovered, or a search is on
 	uniform float uFade;        // 0 to 1: fades in the dust of a new galaxy
+	uniform float uGalaxyBrightness; // from the settings
 	uniform float uScale;      // pixels per galaxy unit, one unit away from the camera
 	uniform float uMinPixels;  // the smallest a point may get on screen
 	uniform float uSpriteScale; // how much bigger the drawn square is than the point, for its glow
@@ -115,7 +120,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 
 		// While highlighting, the lit stars stay bright and the rest dim.
 		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
-		vBrightness *= uFade * appeared() * (1.0 + flash());
+		vBrightness *= uGalaxyBrightness * uFade * appeared() * (1.0 + flash());
 	}
 `;
 
@@ -123,6 +128,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 const LINK_VERTEX = /* glsl */ `
 	${ORBITING}
 	attribute float aHighlight; // 1 if the line belongs to the hovered star
+	uniform float uGalaxyBrightness;
 	uniform float uHovering;
 	uniform float uNormal;
 	uniform float uLit;
@@ -131,7 +137,7 @@ const LINK_VERTEX = /* glsl */ `
 	void main() {
 		gl_Position = projectionMatrix * modelViewMatrix * vec4(currentPlace(), 1.0);
 		vOpacity = uHovering > 0.5 ? (aHighlight > 0.5 ? uLit : uDimmed) : uNormal;
-		vOpacity = (vOpacity + 0.5 * uLit * flash()) * appeared();
+		vOpacity = (vOpacity + 0.5 * uLit * flash()) * appeared() * uGalaxyBrightness;
 	}
 `;
 
@@ -153,6 +159,21 @@ const CENTER: Omit<StarPlacement, 'note'> = {
 	size: 0,
 	brightness: 0,
 };
+
+/** How a galaxy is drawn and where it comes from. */
+export interface GalaxyOptions {
+	/** The brightness from the settings, shared by everything that is drawn. */
+	brightness: IUniform<number>;
+	/** How much of the dust to draw, from 0 to 1. */
+	dustShare: number;
+	/**
+	 * Where each note is now, to let the stars glide from there to their new
+	 * orbits; null to show them in place at once.
+	 */
+	from: (Place | undefined)[] | null;
+	/** Whether the orbit lines and the dust fade in, because they are not where they were. */
+	fadeIn: boolean;
+}
 
 export class GalaxyObjects {
 	readonly group = new Group();
@@ -181,16 +202,22 @@ export class GalaxyObjects {
 	private readonly disposables: { dispose(): void }[] = [this.orbitMaterial];
 	private readonly scratch = new Vector3();
 
-	/**
-	 * @param from where each note is now, to let the stars glide from there to
-	 * their new orbits; null to show them in place at once.
-	 */
-	constructor(galaxy: Galaxy, layout: GalaxyLayout, from: (Place | undefined)[] | null = null) {
+	/** How bright link lines are in a galaxy with this many, and how big its stars are compared to full size. */
+	private readonly faintness: number;
+	private readonly starScale: number;
+
+	constructor(
+		galaxy: Galaxy,
+		layout: GalaxyLayout,
+		private readonly options: GalaxyOptions,
+	) {
 		this.layout = layout;
-		this.from = from;
-		this.moved = from ? 0 : 1;
+		this.from = options.from;
+		this.moved = options.from ? 0 : 1;
 		this.order = appearanceOrder(galaxy.notes);
 		this.pairs = linkPairs(galaxy.links);
+		this.faintness = linkFaintness(this.pairs.length);
+		this.starScale = starScaleFor(galaxy.notes.length);
 		this.placements = galaxy.notes.map(() => undefined);
 		for (const star of layout.stars) this.placements[star.note] = star;
 		if (layout.home !== null) this.placements[layout.home] = CENTER;
@@ -222,12 +249,13 @@ export class GalaxyObjects {
 			material.uniforms.uMinPixels!.value = (material.userData.minPixels as number) * pixelRatio;
 		}
 		this.linkMaterial.uniforms.uTime!.value = seconds;
+		const fade = this.options.fadeIn ? this.moved : 1;
 		for (const material of [...this.pointMaterials, this.linkMaterial]) {
 			material.uniforms.uMove!.value = this.moveShare();
 			if (material.userData.appears) material.uniforms.uShown!.value = this.shown;
-			if (material.userData.fadesIn) material.uniforms.uFade!.value = this.moved;
+			if (material.userData.fadesIn) material.uniforms.uFade!.value = fade;
 		}
-		this.orbitMaterial.opacity = ORBIT_OPACITY * this.moved;
+		this.orbitMaterial.opacity = ORBIT_OPACITY * fade * this.options.brightness.value;
 		this.sphere.rotation.y = seconds * 0.12; // the globe turns slowly
 	}
 
@@ -281,11 +309,14 @@ export class GalaxyObjects {
 
 		const home = this.layout.home;
 		const dimCenter = hovered === null && matches !== null && home !== null && !matches.includes(home);
-		this.sphere.material.uniforms.uBrightness!.value = dimCenter ? 0.35 : 1;
+		this.sphere.material.uniforms.uDim!.value = dimCenter ? 0.35 : 1;
 		if (!highlighting) return;
 
 		const biggest = hovered ?? matches?.[0] ?? null;
 		const lit = hovered === null ? new Set(matches) : linkedNotes(this.pairs, hovered);
+		// A note with a great many links would otherwise light up as one white fan.
+		const fan = Math.min(1, (60 / Math.max(1, lit.size)) ** 0.6);
+		this.linkMaterial.uniforms.uLit!.value = LINK_OPACITY.lit * fan;
 		this.layout.stars.forEach((star, i) => {
 			this.starHighlight.setX(i, star.note === biggest ? 2 : lit.has(star.note) ? 1 : 0);
 		});
@@ -363,9 +394,10 @@ export class GalaxyObjects {
 				uMove: { value: 1 },
 				uShown: { value: ALL_SHOWN },
 				uHovering: { value: 0 },
-				uNormal: { value: LINK_OPACITY.normal },
+				uGalaxyBrightness: this.options.brightness,
+				uNormal: { value: LINK_OPACITY.normal * this.faintness },
 				uLit: { value: LINK_OPACITY.lit },
-				uDimmed: { value: LINK_OPACITY.dimmed },
+				uDimmed: { value: LINK_OPACITY.dimmed * this.faintness },
 			},
 			vertexShader: LINK_VERTEX,
 			fragmentShader: LINK_FRAGMENT,
@@ -393,7 +425,7 @@ export class GalaxyObjects {
 	private createSphere(): Mesh<SphereGeometry, ShaderMaterial> {
 		const geometry = new SphereGeometry(SPHERE_RADIUS, 64, 32);
 		const material = new ShaderMaterial({
-			uniforms: { uBrightness: { value: 1 } },
+			uniforms: { uDim: { value: 1 }, uGalaxyBrightness: this.options.brightness },
 			vertexShader: /* glsl */ `
 				varying vec3 vSurface;
 				varying vec3 vViewNormal;
@@ -404,7 +436,8 @@ export class GalaxyObjects {
 				}
 			`,
 			fragmentShader: /* glsl */ `
-				uniform float uBrightness;
+				uniform float uDim;
+				uniform float uGalaxyBrightness;
 				varying vec3 vSurface;
 				varying vec3 vViewNormal;
 				const float PI = 3.14159265;
@@ -424,7 +457,7 @@ export class GalaxyObjects {
 					vec3 colour = vec3(0.58) * light;
 					colour = mix(colour, vec3(0.22), line * 0.75);
 					colour += vec3(0.22) * rim;
-					gl_FragColor = vec4(colour * uBrightness, 1.0);
+					gl_FragColor = vec4(colour * uDim * uGalaxyBrightness, 1.0);
 				}
 			`,
 		});
@@ -461,7 +494,7 @@ export class GalaxyObjects {
 			},
 			{
 				spriteScale: 3,
-				minPixels: 3,
+				minPixels: 3 * this.starScale,
 				nearBoost: 0,
 				highlights: true,
 				galaxyRadius: layout.radius,
@@ -488,7 +521,7 @@ export class GalaxyObjects {
 
 	/** The dust belt: thousands of tiny specks, brighter on the side nearer the camera. */
 	private createDust(layout: GalaxyLayout, noteCount: number): Points {
-		const points = this.createOrbitingPoints(makeDust(layout.belt, noteCount), {
+		const points = this.createOrbitingPoints(makeDust(layout.belt, noteCount, this.options.dustShare), {
 			spriteScale: 2,
 			minPixels: 1.2,
 			nearBoost: 1,
@@ -557,6 +590,7 @@ export class GalaxyObjects {
 				uMove: { value: 1 },
 				uShown: { value: ALL_SHOWN },
 				uFade: { value: 1 },
+				uGalaxyBrightness: this.options.brightness,
 				uScale: { value: 1 },
 				uMinPixels: { value: look.minPixels },
 				uSpriteScale: { value: look.spriteScale },

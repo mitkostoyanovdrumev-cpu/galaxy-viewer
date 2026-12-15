@@ -187,3 +187,10 @@ test('look from another view glides there, looking at the center', () => {
 	near(rig.view.polar, 0.05);
 	near(Math.hypot(...rig.target), 0);
 });
+
+test('jumping to a view gets there at once', () => {
+	const rig = new CameraRig();
+	rig.jumpTo({ radius: 300, polar: 1, azimuth: 2 });
+	assert.deepEqual(rig.view, { radius: 300, polar: 1, azimuth: 2 });
+	assert.equal(rig.isMoving(), false);
+});

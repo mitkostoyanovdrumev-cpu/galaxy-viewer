@@ -19,13 +19,17 @@ export const LAYOUT = {
 	beltMargin: 8.4,
 	/** How wide the dust belt is. */
 	beltWidth: 20,
-	/** The least room along its orbit each star gets: a crowded orbit moves outwards. */
-	minArc: 4,
+	/** The room each star gets along its orbit. In a crowded folder, the stars spread out into a band. */
+	starRoom: 4,
 	/** How far a star may sit off its orbit line, sideways and up or down. */
 	scatter: 1.6,
 	heightScatter: 0.9,
 	/** The galaxy is shrunk to fit if it would get bigger than this (the camera starts 215 away). */
 	maxRadius: 140,
+	/** Up to this many notes, stars are full size; beyond it, they shrink as the vault fills up. */
+	fullSizeNotes: 250,
+	/** The smallest they get, as a share of full size. */
+	smallestStars: 0.3,
 	/** Star size, from the least linked note to the most linked one. */
 	minStarSize: 1.3,
 	maxStarSize: 3.4,
@@ -62,6 +66,8 @@ export interface StarPlacement {
 export interface OrbitPlacement {
 	name: string;
 	radius: number;
+	/** How far its stars may sit from the orbit line, on either side. */
+	spread: number;
 	/** How fast its stars go round, in radians per second. */
 	speed: number;
 	/** How many notes it holds. */
@@ -124,20 +130,26 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 
 	// Orbit distances: the inner half, then the dust belt, then the outer half.
 	const innerCount = folders.length <= 1 ? folders.length : Math.ceil(folders.length / 2);
+	// Each folder gets a band around its orbit line, wide enough for its stars.
+	const starScale = starScaleFor(galaxy.notes.length);
+	const room = LAYOUT.starRoom * starScale;
 	const radii: number[] = [];
+	const spreads: number[] = [];
 	let belt: { inner: number; outer: number } = {
 		inner: LAYOUT.firstOrbit,
 		outer: LAYOUT.firstOrbit + LAYOUT.beltWidth,
 	};
 	folders.forEach((folder, i) => {
-		const needed = (members.get(folder)!.length * LAYOUT.minArc) / (2 * Math.PI);
-		let radius: number;
-		if (i === 0) radius = LAYOUT.firstOrbit;
-		else if (i === innerCount) radius = belt.outer + LAYOUT.beltMargin;
-		else radius = radii[i - 1]! + LAYOUT.orbitGap;
-		radii.push(Math.max(radius, needed));
+		let innerEdge: number;
+		if (i === 0) innerEdge = LAYOUT.firstOrbit - LAYOUT.scatter;
+		else if (i === innerCount) innerEdge = belt.outer + LAYOUT.beltMargin - LAYOUT.scatter;
+		else innerEdge = radii[i - 1]! + spreads[i - 1]! + LAYOUT.orbitGap - 2 * LAYOUT.scatter;
+		const area = members.get(folder)!.length * room * room * 1.2;
+		const spread = Math.max(LAYOUT.scatter, (Math.sqrt(innerEdge ** 2 + area / Math.PI) - innerEdge) / 2);
+		radii.push(innerEdge + spread);
+		spreads.push(spread);
 		if (i === innerCount - 1) {
-			const inner = radii[i]! + LAYOUT.beltMargin;
+			const inner = radii[i]! + spread - LAYOUT.scatter + LAYOUT.beltMargin;
 			belt = { inner, outer: inner + LAYOUT.beltWidth };
 		}
 	});
@@ -145,19 +157,24 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 	// Without grouping, the stars fill a disc instead, with the belt around it.
 	const loose = grouping === 'none' ? galaxy.notes.map((_, i) => i).filter((i) => i !== home) : [];
 	const discRadius = (share: number) =>
-		Math.sqrt(LAYOUT.firstOrbit ** 2 + (share * loose.length * LAYOUT.starArea) / Math.PI);
+		Math.sqrt(LAYOUT.firstOrbit ** 2 + (share * loose.length * LAYOUT.starArea * starScale ** 2) / Math.PI);
 	if (loose.length > 0) {
 		const inner = discRadius(1) + LAYOUT.beltMargin;
 		belt = { inner, outer: inner + LAYOUT.beltWidth };
 	}
 
 	// Shrink everything to fit if the vault has grown very big.
-	const rawEdge = Math.max(radii[radii.length - 1] ?? 0, belt.outer) + LAYOUT.scatter;
+	const last = radii.length - 1;
+	const rawEdge = Math.max(
+		last < 0 ? 0 : radii[last]! + spreads[last]!,
+		belt.outer + LAYOUT.scatter,
+	);
 	const shrink = Math.min(1, LAYOUT.maxRadius / rawEdge);
 
 	const orbits: OrbitPlacement[] = folders.map((name, i) => ({
 		name,
 		radius: radii[i]! * shrink,
+		spread: spreads[i]! * shrink,
 		speed: orbitSpeed(radii[i]!),
 		notes: members.get(name)!.length,
 	}));
@@ -173,7 +190,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 			height: (random() * 2 - 1) * LAYOUT.heightScatter,
 			speed: orbitSpeed(radius / shrink),
 			links: links[note]!,
-			size: LAYOUT.minStarSize + (LAYOUT.maxStarSize - LAYOUT.minStarSize) * share,
+			size: (LAYOUT.minStarSize + (LAYOUT.maxStarSize - LAYOUT.minStarSize) * share) * starScale,
 			brightness: 0.5 + 0.5 * share,
 		};
 	};
@@ -188,7 +205,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 		notes.forEach((note, k) => {
 			const random = seededRandom(hash(galaxy.notes[note]!.path));
 			const angle = phase + (2 * Math.PI * (k + 0.5 + (random() - 0.5) * 0.6)) / notes.length;
-			const radius = orbit.radius + (random() * 2 - 1) * LAYOUT.scatter;
+			const radius = orbit.radius + (random() * 2 - 1) * orbit.spread;
 			stars.push(makeStar(note, o, radius, angle, random));
 		});
 	});
@@ -232,6 +249,12 @@ export function starPosition(
 export function orbitSpeed(radius: number): number {
 	const ratio = LAYOUT.firstOrbit / Math.max(radius, LAYOUT.firstOrbit);
 	return ((2 * Math.PI) / LAYOUT.innerLapSeconds) * ratio ** LAYOUT.slowdown;
+}
+
+/** How big stars are in a vault with this many notes, compared to full size. */
+export function starScaleFor(notes: number): number {
+	const crowding = (LAYOUT.fullSizeNotes / Math.max(1, notes)) ** 0.4;
+	return Math.min(1, Math.max(LAYOUT.smallestStars, crowding));
 }
 
 /** How many links each note has, to or from other notes. */
