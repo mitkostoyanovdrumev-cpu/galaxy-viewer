@@ -64,9 +64,9 @@ Done when: I can find a note by name in a few keystrokes.
 Done when: every key in the key bar works.
 
 ## Milestone 8: Polish
-- [ ] Add a soft glow (bloom) that doesn't look blurry.
-- [ ] The galaxy updates live when I add, rename, delete or link notes.
-- [ ] Add a settings tab with brightness, rotation speed and quality (low or high).
-- [ ] It stays smooth as the vault grows.
+- [x] Add a soft glow (bloom) that doesn't look blurry.
+- [x] The galaxy updates live when I add, rename, delete or link notes.
+- [x] Add a settings tab with brightness, rotation speed and quality (low or high).
+- [x] It stays smooth as the vault grows.
 
 Done when: it looks as good as the reference and runs smoothly.
