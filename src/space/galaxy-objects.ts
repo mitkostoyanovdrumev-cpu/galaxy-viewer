@@ -1,8 +1,8 @@
 /**
  * The galaxy as Three.js objects: the center sphere, the orbit lines, a star
- * for each note and the dust belt. Stars and dust turn on the graphics card:
- * each one knows its distance, starting angle and speed, and the shader works
- * out where it is from the time.
+ * for each note, the dust belt and the lines between linked notes. Stars, dust
+ * and link lines turn on the graphics card: each one knows its distance,
+ * starting angle and speed, and the shader works out where it is from the time.
  */
 import {
 	AdditiveBlending,
@@ -11,6 +11,7 @@ import {
 	Group,
 	LineBasicMaterial,
 	LineLoop,
+	LineSegments,
 	Mesh,
 	Points,
 	ShaderMaterial,
@@ -18,14 +19,23 @@ import {
 	type PerspectiveCamera,
 	Vector3,
 } from 'three';
+import type { Galaxy } from '../galaxy-model';
 import { makeDust } from '../galaxy/dust';
-import type { GalaxyLayout } from '../galaxy/layout';
+import { starPosition, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
+import { linkedNotes, linkPairs, type LinkPair } from '../galaxy/links';
+import type { ScreenPoint } from './picking';
 
 /** The center sphere's size, in galaxy units. */
 export const SPHERE_RADIUS = 3.2;
 
 /** How faint the orbit lines are (0 is invisible, 1 is white). */
 const ORBIT_OPACITY = 0.13;
+
+/** How bright link lines are: normally, when lit by a hovered star, and when another star is hovered. */
+const LINK_OPACITY = { normal: 0.05, lit: 0.6, dimmed: 0.015 };
+
+/** The smallest distance, in pixels, at which the mouse counts as over a star. */
+const MIN_HOVER_PIXELS = 9;
 
 /**
  * Shared vertex shader for stars and dust: places each point on its orbit for
@@ -38,6 +48,8 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	attribute float aSpeed;
 	attribute float aSize;
 	attribute float aBrightness;
+	attribute float aHighlight; // 0: normal, 1: linked to the hovered star, 2: the hovered star
+	uniform float uHovering;    // 1 while a star is hovered
 	uniform float uTime;
 	uniform float uScale;      // pixels per galaxy unit, one unit away from the camera
 	uniform float uMinPixels;  // the smallest a point may get on screen
@@ -52,27 +64,95 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		vec3 position = vec3(aRadius * cos(angle), aHeight, aRadius * sin(angle));
 		vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
 		gl_Position = projectionMatrix * viewPosition;
-		gl_PointSize = max(aSize * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
+		// While a star is hovered, it grows a little.
+		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering;
+		gl_PointSize = max(aSize * grow * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
 
 		// Points on the side of the galaxy nearer the camera shine brighter.
 		float centerDistance = length(uCameraPosition);
 		float nearness = clamp(0.5 + (centerDistance - distance(position, uCameraPosition)) / (2.0 * uGalaxyRadius), 0.0, 1.0);
 		vBrightness = aBrightness * mix(1.0, mix(0.3, 1.15, nearness), uNearBoost);
+
+		// While a star is hovered, it and the stars it links to stay bright and the rest dim.
+		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
 	}
 `;
 
+/** Places each end of a link line on its star's orbit for the current time. */
+const LINK_VERTEX = /* glsl */ `
+	attribute float aRadius;
+	attribute float aAngle;
+	attribute float aHeight;
+	attribute float aSpeed;
+	attribute float aHighlight; // 1 if the line belongs to the hovered star
+	uniform float uTime;
+	uniform float uHovering;
+	uniform float uNormal;
+	uniform float uLit;
+	uniform float uDimmed;
+	varying float vOpacity;
+	void main() {
+		float angle = aAngle + aSpeed * uTime;
+		vec3 position = vec3(aRadius * cos(angle), aHeight, aRadius * sin(angle));
+		gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+		vOpacity = uHovering > 0.5 ? (aHighlight > 0.5 ? uLit : uDimmed) : uNormal;
+	}
+`;
+
+const LINK_FRAGMENT = /* glsl */ `
+	varying float vOpacity;
+	void main() {
+		gl_FragColor = vec4(vec3(1.0), vOpacity);
+	}
+`;
+
+/** Where the center note sits: in the middle, not moving. */
+const CENTER: Omit<StarPlacement, 'note'> = {
+	orbit: -1,
+	radius: 0,
+	angle: 0,
+	height: 0,
+	speed: 0,
+	links: 0,
+	size: 0,
+	brightness: 0,
+};
+
 export class GalaxyObjects {
 	readonly group = new Group();
+	private readonly layout: GalaxyLayout;
+	private readonly pairs: LinkPair[];
+	/** Where each note sits, by its position in `galaxy.notes`: its star, or the center. */
+	private readonly placements: (Omit<StarPlacement, 'note'> | undefined)[];
 	private readonly sphere: Mesh<SphereGeometry, ShaderMaterial>;
 	private readonly pointMaterials: ShaderMaterial[] = [];
+	private readonly linkMaterial: ShaderMaterial;
+	/** The highlight flags of the stars and of the link lines' ends, changed when hovering. */
+	private readonly starHighlight: BufferAttribute;
+	private readonly linkHighlight: BufferAttribute;
 	private readonly disposables: { dispose(): void }[] = [];
+	private readonly scratch = new Vector3();
 
-	constructor(layout: GalaxyLayout, noteCount: number) {
+	constructor(galaxy: Galaxy, layout: GalaxyLayout) {
+		this.layout = layout;
+		this.pairs = linkPairs(galaxy.links);
+		this.placements = galaxy.notes.map(() => undefined);
+		for (const star of layout.stars) this.placements[star.note] = star;
+		if (layout.home !== null) this.placements[layout.home] = CENTER;
+
 		this.sphere = this.createSphere();
 		if (layout.home !== null) this.group.add(this.sphere);
 		for (const orbit of layout.orbits) this.group.add(this.createOrbitLine(orbit.radius));
-		this.group.add(this.createDust(layout, noteCount));
-		this.group.add(this.createStars(layout));
+		this.group.add(this.createDust(layout, galaxy.notes.length));
+
+		const links = this.createLinkLines();
+		this.linkMaterial = links.material;
+		this.linkHighlight = links.geometry.getAttribute('aHighlight') as BufferAttribute;
+		this.group.add(links);
+
+		const stars = this.createStars(layout);
+		this.starHighlight = stars.geometry.getAttribute('aHighlight') as BufferAttribute;
+		this.group.add(stars);
 	}
 
 	/**
@@ -86,12 +166,94 @@ export class GalaxyObjects {
 			(material.uniforms.uCameraPosition!.value as Vector3).copy(camera.position);
 			material.uniforms.uMinPixels!.value = (material.userData.minPixels as number) * pixelRatio;
 		}
+		this.linkMaterial.uniforms.uTime!.value = seconds;
 		this.sphere.rotation.y = seconds * 0.12; // the globe turns slowly
+	}
+
+	/** Lights up a note's star and links, and dims the rest; null puts everything back. */
+	setHover(note: number | null): void {
+		const hovering = note === null ? 0 : 1;
+		for (const material of this.pointMaterials) {
+			if (material.userData.highlights) material.uniforms.uHovering!.value = hovering;
+		}
+		this.linkMaterial.uniforms.uHovering!.value = hovering;
+		if (note === null) return;
+
+		const linked = linkedNotes(this.pairs, note);
+		this.layout.stars.forEach((star, i) => {
+			this.starHighlight.setX(i, star.note === note ? 2 : linked.has(star.note) ? 1 : 0);
+		});
+		this.pairs.forEach(([a, b], i) => {
+			const lit = a === note || b === note ? 1 : 0;
+			this.linkHighlight.setX(i * 2, lit);
+			this.linkHighlight.setX(i * 2 + 1, lit);
+		});
+		this.starHighlight.needsUpdate = true;
+		this.linkHighlight.needsUpdate = true;
+	}
+
+	/**
+	 * Where every note is on screen at `seconds` of galaxy time, in CSS pixels,
+	 * and how close the mouse must get to count as over it.
+	 */
+	screenPoints(
+		seconds: number,
+		camera: PerspectiveCamera,
+		width: number,
+		height: number,
+		pixelsPerUnit: number,
+	): ScreenPoint[] {
+		const points: ScreenPoint[] = [];
+		this.placements.forEach((placement, note) => {
+			if (!placement) return;
+			const [x, y, z] = starPosition({ ...placement, note }, seconds);
+			const distance = camera.position.distanceTo(this.scratch.set(x, y, z));
+			const onScreen = this.scratch.project(camera);
+			const size = placement === CENTER ? SPHERE_RADIUS + 1 : placement.size * 0.8;
+			points.push({
+				id: note,
+				x: ((onScreen.x + 1) / 2) * width,
+				y: ((1 - onScreen.y) / 2) * height,
+				radius: Math.max(MIN_HOVER_PIXELS, (size * pixelsPerUnit) / distance),
+				visible: onScreen.z > -1 && onScreen.z < 1,
+			});
+		});
+		return points;
 	}
 
 	dispose(): void {
 		for (const item of this.disposables) item.dispose();
 		this.group.clear();
+	}
+
+	/** A hair-thin line for each pair of linked notes, whose ends move with the stars. */
+	private createLinkLines(): LineSegments<BufferGeometry, ShaderMaterial> {
+		const ends = this.pairs.flatMap(([a, b]) => [this.placements[a] ?? CENTER, this.placements[b] ?? CENTER]);
+		const geometry = new BufferGeometry();
+		geometry.setAttribute('position', new BufferAttribute(new Float32Array(ends.length * 3), 3));
+		geometry.setAttribute('aRadius', new BufferAttribute(Float32Array.from(ends, (e) => e.radius), 1));
+		geometry.setAttribute('aAngle', new BufferAttribute(Float32Array.from(ends, (e) => e.angle), 1));
+		geometry.setAttribute('aHeight', new BufferAttribute(Float32Array.from(ends, (e) => e.height), 1));
+		geometry.setAttribute('aSpeed', new BufferAttribute(Float32Array.from(ends, (e) => e.speed), 1));
+		geometry.setAttribute('aHighlight', new BufferAttribute(new Float32Array(ends.length), 1));
+		const material = new ShaderMaterial({
+			uniforms: {
+				uTime: { value: 0 },
+				uHovering: { value: 0 },
+				uNormal: { value: LINK_OPACITY.normal },
+				uLit: { value: LINK_OPACITY.lit },
+				uDimmed: { value: LINK_OPACITY.dimmed },
+			},
+			vertexShader: LINK_VERTEX,
+			fragmentShader: LINK_FRAGMENT,
+			transparent: true,
+			depthWrite: false,
+			blending: AdditiveBlending,
+		});
+		this.disposables.push(geometry, material);
+		const lines = new LineSegments(geometry, material);
+		lines.frustumCulled = false; // the shader moves the lines, so Three.js can't tell where they are
+		return lines;
 	}
 
 	/** The center: a small grey globe with faint lines of latitude and longitude. */
@@ -157,7 +319,7 @@ export class GalaxyObjects {
 	}
 
 	/** A star for every note but the center one. */
-	private createStars(layout: GalaxyLayout): Points {
+	private createStars(layout: GalaxyLayout): Points<BufferGeometry, ShaderMaterial> {
 		const stars = layout.stars;
 		return this.createOrbitingPoints(
 			{
@@ -172,6 +334,7 @@ export class GalaxyObjects {
 				spriteScale: 3,
 				minPixels: 3,
 				nearBoost: 0,
+				highlights: true,
 				galaxyRadius: layout.radius,
 				fragment: /* glsl */ `
 					varying float vBrightness;
@@ -194,6 +357,7 @@ export class GalaxyObjects {
 			spriteScale: 2,
 			minPixels: 1.2,
 			nearBoost: 1,
+			highlights: false,
 			galaxyRadius: layout.belt.outer,
 			fragment: /* glsl */ `
 				varying float vBrightness;
@@ -205,7 +369,10 @@ export class GalaxyObjects {
 		});
 	}
 
-	/** Points that go round the center: used for both the stars and the dust. */
+	/**
+	 * Points that go round the center: used for both the stars and the dust.
+	 * Only points with `highlights` light up and dim when a star is hovered.
+	 */
 	private createOrbitingPoints(
 		data: {
 			radius: Float32Array;
@@ -215,8 +382,15 @@ export class GalaxyObjects {
 			size: Float32Array;
 			brightness: Float32Array;
 		},
-		look: { spriteScale: number; minPixels: number; nearBoost: number; galaxyRadius: number; fragment: string },
-	): Points {
+		look: {
+			spriteScale: number;
+			minPixels: number;
+			nearBoost: number;
+			highlights: boolean;
+			galaxyRadius: number;
+			fragment: string;
+		},
+	): Points<BufferGeometry, ShaderMaterial> {
 		const geometry = new BufferGeometry();
 		// Three.js needs a position for every point; the shader works out the real one.
 		geometry.setAttribute('position', new BufferAttribute(new Float32Array(data.radius.length * 3), 3));
@@ -226,9 +400,11 @@ export class GalaxyObjects {
 		geometry.setAttribute('aSpeed', new BufferAttribute(data.speed, 1));
 		geometry.setAttribute('aSize', new BufferAttribute(data.size, 1));
 		geometry.setAttribute('aBrightness', new BufferAttribute(data.brightness, 1));
+		geometry.setAttribute('aHighlight', new BufferAttribute(new Float32Array(data.radius.length), 1));
 
 		const material = new ShaderMaterial({
 			uniforms: {
+				uHovering: { value: 0 },
 				uTime: { value: 0 },
 				uScale: { value: 1 },
 				uMinPixels: { value: look.minPixels },
@@ -244,6 +420,7 @@ export class GalaxyObjects {
 			blending: AdditiveBlending,
 		});
 		material.userData.minPixels = look.minPixels;
+		material.userData.highlights = look.highlights;
 		this.pointMaterials.push(material);
 		this.disposables.push(geometry, material);
 

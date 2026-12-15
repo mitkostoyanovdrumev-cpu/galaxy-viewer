@@ -37,8 +37,8 @@ Done when: I can fly around an empty starry sky smoothly.
 Done when: from a distance, it looks like `reference/01-main-tilted-view.jpg`.
 
 ## Milestone 4: Links
-- [ ] Draw hair-thin, faint lines between linked notes.
-- [ ] Hovering a star shows its name and lights up its links.
+- [x] Draw hair-thin, faint lines between linked notes.
+- [x] Hovering a star shows its name and lights up its links.
 
 Done when: I can see which notes are connected by hovering them.
 

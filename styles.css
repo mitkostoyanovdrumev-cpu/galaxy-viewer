@@ -67,3 +67,28 @@
 	letter-spacing: 0.16em;
 	color: rgba(255, 255, 255, 0.35);
 }
+
+/* The pointer turns into a hand over a star. */
+.galaxy-viewer-canvas.is-pointing {
+	cursor: pointer;
+}
+
+/* The name of the star under the mouse, just above and right of it. */
+.galaxy-viewer-hover-label {
+	position: absolute;
+	z-index: 2;
+	top: 0;
+	left: 0;
+	transform: translate(var(--galaxy-viewer-hover-x, -999px), calc(var(--galaxy-viewer-hover-y, -999px) - 100%));
+	padding: 2px 6px;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 3px;
+	background: rgba(0, 0, 0, 0.55);
+	font-family: var(--font-monospace);
+	font-size: 11px;
+	letter-spacing: 0.04em;
+	color: rgba(255, 255, 255, 0.9);
+	white-space: nowrap;
+	pointer-events: none;
+	user-select: none;
+}

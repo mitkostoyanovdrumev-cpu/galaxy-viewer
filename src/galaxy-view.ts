@@ -62,7 +62,7 @@ export class GalaxyView extends ItemView {
 		this.shownTotals = totals;
 		this.totalsEl?.setText(totals);
 		const layout = layoutGalaxy(galaxy);
-		this.space?.setGalaxy(layout, galaxy.notes.length, centerLabel(galaxy, layout.home));
+		this.space?.setGalaxy(galaxy, layout, centerLabel(galaxy, layout.home));
 	}
 }
 

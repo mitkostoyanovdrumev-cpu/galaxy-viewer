@@ -4,9 +4,11 @@
  * tab can be seen.
  */
 import { PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import type { Galaxy } from '../galaxy-model';
 import type { GalaxyLayout } from '../galaxy/layout';
 import { CameraRig } from './camera-rig';
 import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
+import { pickPoint } from './picking';
 import { RenderLoop } from './render-loop';
 import { createNebula, createStars, NEBULA_RADIUS } from './sky';
 
@@ -15,6 +17,12 @@ const MAX_PIXEL_RATIO = 2;
 
 /** Gap between the center sphere and its label, in pixels. */
 const LABEL_GAP = 8;
+
+/** How quickly the galaxy slows to a stop while a star is hovered, and speeds up again after. */
+const HOVER_BRAKING = 6;
+
+/** Where a hovered star's name sits, relative to the star, in pixels. */
+const HOVER_LABEL_OFFSET = { x: 12, y: -8 };
 
 /** A window, including the observer classes that belong to it. */
 type TabWindow = Window & {
@@ -44,12 +52,22 @@ export class SpaceScene {
 	/** The galaxy, once the vault has been read, and how far it has turned (in seconds). */
 	private galaxy: GalaxyObjects | null = null;
 	private galaxyTime = 0;
+	/** How fast galaxy time runs: 1 normally, easing to 0 while a star is hovered. */
+	private timeSpeed = 1;
 
 	/** The center note's name and stats, shown under the center sphere. */
 	private readonly label: HTMLElement;
 	private readonly labelName: HTMLElement;
 	private readonly labelStats: HTMLElement;
 	private readonly center = new Vector3();
+
+	/** The notes' names, the star under the mouse, and the label with its name. */
+	private noteNames: string[] = [];
+	private homeNote: number | null = null;
+	private hovered: number | null = null;
+	private readonly hoverLabel: HTMLElement;
+	/** Where the mouse is over the picture, in CSS pixels, or null when it's elsewhere. */
+	private pointer: { x: number; y: number } | null = null;
 
 	/** Switches off every input listener at once when the scene is disposed. */
 	private readonly listeners = new AbortController();
@@ -79,6 +97,8 @@ export class SpaceScene {
 		this.labelName = this.label.createDiv({ cls: 'galaxy-viewer-center-name' });
 		this.labelStats = this.label.createDiv({ cls: 'galaxy-viewer-center-stats' });
 		this.label.hide();
+		this.hoverLabel = container.createDiv({ cls: 'galaxy-viewer-hover-label' });
+		this.hoverLabel.hide();
 
 		this.nebula = createNebula();
 		this.stars = createStars(this.pixelRatio());
@@ -105,13 +125,17 @@ export class SpaceScene {
 	}
 
 	/** Shows this galaxy, replacing the one shown before (if any). */
-	setGalaxy(layout: GalaxyLayout, noteCount: number, label: CenterLabel | null): void {
+	setGalaxy(galaxy: Galaxy, layout: GalaxyLayout, label: CenterLabel | null): void {
 		if (this.galaxy) {
 			this.scene.remove(this.galaxy.group);
 			this.galaxy.dispose();
 		}
-		this.galaxy = new GalaxyObjects(layout, noteCount);
+		this.galaxy = new GalaxyObjects(galaxy, layout);
 		this.scene.add(this.galaxy.group);
+		this.noteNames = galaxy.notes.map((note) => note.name);
+		this.homeNote = layout.home;
+		this.hovered = null;
+		this.hoverLabel.hide();
 
 		if (label) {
 			this.labelName.setText(label.name);
@@ -138,12 +162,17 @@ export class SpaceScene {
 		this.renderer.forceContextLoss();
 		this.canvas.remove();
 		this.label.remove();
+		this.hoverLabel.remove();
 	}
 
 	/** One frame: turn the galaxy and move the camera on, then draw. */
 	private frame(seconds: number): void {
-		this.galaxyTime += seconds;
+		// Stars drift, so the galaxy glides to a stop while one is hovered.
+		const targetSpeed = this.hovered === null ? 1 : 0;
+		this.timeSpeed += (targetSpeed - this.timeSpeed) * (1 - Math.exp(-seconds * HOVER_BRAKING));
+		this.galaxyTime += seconds * this.timeSpeed;
 		this.rig.update(seconds);
+		this.updateHover();
 		this.draw();
 	}
 
@@ -160,6 +189,47 @@ export class SpaceScene {
 		);
 		this.renderer.render(this.scene, this.camera);
 		this.placeLabel();
+	}
+
+	/**
+	 * Finds the star under the mouse (stars move, so this runs every frame) and,
+	 * when it changes, lights up its links and shows its name.
+	 */
+	private updateHover(): void {
+		if (!this.galaxy) return;
+		let found: number | null = null;
+		let at = { x: 0, y: 0 };
+		if (this.pointer && this.dragPointer === null) {
+			const points = this.galaxy.screenPoints(
+				this.galaxyTime,
+				this.camera,
+				this.width,
+				this.height,
+				this.pixelsPerUnit(),
+			);
+			found = pickPoint(points, this.pointer.x, this.pointer.y, this.hovered);
+			const point = points.find((p) => p.id === found);
+			if (point) at = point;
+		}
+
+		if (found !== this.hovered) {
+			this.hovered = found;
+			this.galaxy.setHover(found);
+			this.canvas.toggleClass('is-pointing', found !== null);
+			// The center note already has its name under the sphere.
+			if (found === null || found === this.homeNote) {
+				this.hoverLabel.hide();
+			} else {
+				this.hoverLabel.setText(this.noteNames[found] ?? '');
+				this.hoverLabel.show();
+			}
+		}
+		if (found !== null) {
+			this.hoverLabel.setCssProps({
+				'--galaxy-viewer-hover-x': `${(at.x + HOVER_LABEL_OFFSET.x).toFixed(1)}px`,
+				'--galaxy-viewer-hover-y': `${(at.y + HOVER_LABEL_OFFSET.y).toFixed(1)}px`,
+			});
+		}
 	}
 
 	/** Keeps the center's label just under the center sphere, wherever the camera is. */
@@ -215,6 +285,7 @@ export class SpaceScene {
 			'pointerdown',
 			(event) => {
 				if (event.button !== 0 || this.dragPointer !== null) return;
+				this.pointer = null; // no hovering while dragging
 				this.dragPointer = event.pointerId;
 				canvas.setPointerCapture(event.pointerId);
 				canvas.addClass('is-dragging');
@@ -225,6 +296,7 @@ export class SpaceScene {
 			'pointermove',
 			(event) => {
 				if (event.pointerId === this.dragPointer) this.rig.drag(event.movementX, event.movementY);
+				else this.pointer = { x: event.offsetX, y: event.offsetY };
 			},
 			options,
 		);
@@ -236,6 +308,7 @@ export class SpaceScene {
 		};
 		canvas.addEventListener('pointerup', endDrag, options);
 		canvas.addEventListener('pointercancel', endDrag, options);
+		canvas.addEventListener('pointerleave', () => (this.pointer = null), options);
 
 		canvas.addEventListener(
 			'wheel',
