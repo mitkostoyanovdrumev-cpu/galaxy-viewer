@@ -3,7 +3,7 @@
  * not at all. Plain data with no Three.js or Obsidian parts, so it can be
  * tested on its own.
  */
-import { countOf, type Galaxy } from '../galaxy-model';
+import type { Galaxy } from '../galaxy-model';
 
 export type Grouping = 'folders' | 'tags' | 'none';
 
@@ -32,14 +32,4 @@ export function groupsOf(galaxy: Galaxy, grouping: Grouping): (string | null)[] 
 	return galaxy.notes.map(
 		({ tags }) => tags.find((tag) => uses.get(tag)! < tagged) ?? tags[0] ?? UNTAGGED,
 	);
-}
-
-/** The stats line under the center: "104 notes · 6 orbits", "104 notes · 3 tags" or "104 notes". */
-export function groupingStats(galaxy: Galaxy, grouping: Grouping): string {
-	const notes = countOf(galaxy.notes.length, 'note');
-	if (grouping === 'none') return notes;
-	if (grouping === 'folders') return `${notes} · ${countOf(galaxy.orbits.length, 'orbit')}`;
-	const tags = new Set(groupsOf(galaxy, 'tags'));
-	if (galaxy.notes.some((note) => note.tags.length === 0)) tags.delete(UNTAGGED);
-	return `${notes} · ${countOf(tags.size, 'tag')}`;
 }

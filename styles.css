@@ -41,35 +41,6 @@
 	user-select: none;
 }
 
-/* The center note's name and stats, kept just under the black hole, or below the galaxy, as the camera moves. */
-.galaxy-viewer-center-label {
-	position: absolute;
-	z-index: 1;
-	top: 0;
-	left: 0;
-	transform: translate(calc(var(--galaxy-viewer-label-x, -999px) - 50%), var(--galaxy-viewer-label-y, -999px));
-	font-family: var(--font-monospace);
-	text-align: center;
-	text-transform: uppercase;
-	text-shadow: 0 0 3px #000, 0 0 5px #000, 0 0 9px #000, 0 0 14px #000; /* readable over the dust belt */
-	white-space: nowrap;
-	pointer-events: none;
-	user-select: none;
-}
-
-.galaxy-viewer-center-name {
-	font-size: 11px;
-	letter-spacing: 0.18em;
-	color: rgba(255, 255, 255, 0.82);
-}
-
-.galaxy-viewer-center-stats {
-	margin-top: 3px;
-	font-size: 9px;
-	letter-spacing: 0.16em;
-	color: rgba(255, 255, 255, 0.35);
-}
-
 /* The pointer turns into a hand over a star. */
 .galaxy-viewer-canvas.is-pointing {
 	cursor: pointer;
@@ -213,11 +184,6 @@
 .galaxy-viewer-panel button.galaxy-viewer-panel-open:hover {
 	background: rgba(255, 255, 255, 0.14);
 	color: #fff;
-}
-
-/* Hides the center's name while the center is behind the camera. */
-.galaxy-viewer-center-label.is-behind {
-	visibility: hidden;
 }
 
 /* The search box: slim, dark and see-through, at the top center. */

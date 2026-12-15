@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildGalaxy } from '../galaxy-model';
-import { groupingStats, groupsOf, nextGrouping } from './grouping';
+import { groupsOf, nextGrouping } from './grouping';
 import { LAYOUT, layoutGalaxy } from './layout';
 
 const note = (path: string, ...tags: string[]) => ({
@@ -37,12 +37,6 @@ test('by tag: a tag on every tagged note only counts if there is no other; case 
 
 test('without grouping, no note has a group', () => {
 	assert.deepEqual(groupsOf(galaxy, 'none'), [null, null, null, null, null]);
-});
-
-test('the stats line says what the orbits are', () => {
-	assert.equal(groupingStats(galaxy, 'folders'), '5 notes · 2 orbits');
-	assert.equal(groupingStats(galaxy, 'tags'), '5 notes · 2 tags');
-	assert.equal(groupingStats(galaxy, 'none'), '5 notes');
 });
 
 test('grouped by tag, there is an orbit per tag and every note but the center has a star', () => {

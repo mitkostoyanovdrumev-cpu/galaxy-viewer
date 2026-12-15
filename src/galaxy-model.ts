@@ -91,7 +91,7 @@ export function totalsText(galaxy: Galaxy): string {
 }
 
 /** "1 note", "2 notes", "0 notes". */
-export function countOf(count: number, word: string): string {
+function countOf(count: number, word: string): string {
 	return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 

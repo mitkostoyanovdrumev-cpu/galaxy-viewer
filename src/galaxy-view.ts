@@ -1,7 +1,7 @@
 import { debounce, ItemView, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
 import { totalsText, type Galaxy } from './galaxy-model';
 import { carryOver, RenameLog, sameGalaxy } from './galaxy/changes';
-import { groupingStats, nextGrouping, type Grouping } from './galaxy/grouping';
+import { nextGrouping, type Grouping } from './galaxy/grouping';
 import { layoutGalaxy } from './galaxy/layout';
 import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
 import { appearanceOrder, timelapseSeconds, tourRoute } from './galaxy/modes';
@@ -11,7 +11,7 @@ import { readGalaxy } from './read-vault';
 import { findMatches } from './search';
 import { SearchBox } from './search-box';
 import type { GalaxySettings } from './settings';
-import { SpaceScene, type CenterLabel } from './space/space-scene';
+import { SpaceScene } from './space/space-scene';
 import { nextView, type ViewName } from './space/views';
 
 /** The type name Obsidian uses for galaxy tabs. */
@@ -198,8 +198,7 @@ export class GalaxyView extends ItemView {
 		if (!this.galaxy) return;
 		const layout = layoutGalaxy(this.galaxy, this.grouping);
 		this.home = layout.home;
-		const label = centerLabel(this.galaxy, layout.home, this.grouping);
-		this.space?.setGalaxy(this.galaxy, layout, label, origins, stay);
+		this.space?.setGalaxy(this.galaxy, layout, origins, stay);
 		this.runSearch(); // a search that was on carries on in the new galaxy
 	}
 
@@ -336,9 +335,4 @@ export class GalaxyView extends ItemView {
 		const index = this.galaxy?.notes.findIndex((note) => note.path === file.path) ?? -1;
 		if (index !== -1) this.showNote(index);
 	}
-}
-
-/** The center note's name and the stats line under it, or null for an empty vault. */
-function centerLabel(galaxy: Galaxy, home: number | null, grouping: Grouping): CenterLabel | null {
-	return home === null ? null : { name: galaxy.notes[home]!.name, stats: groupingStats(galaxy, grouping) };
 }
