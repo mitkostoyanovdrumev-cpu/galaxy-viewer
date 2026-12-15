@@ -1,10 +1,11 @@
 /**
- * Where everything sits in the galaxy: the center note, one orbit per
- * top-level folder, a star for every other note, and the dust belt. Sizes and
+ * Where everything sits in the galaxy: the center note, one orbit per group
+ * (a top-level folder or a tag), a star for every other note, and the dust belt. Sizes and
  * spacing are worked out from the vault itself, so the galaxy grows with it.
  * Plain math with no Three.js or Obsidian parts, so it can be tested on its own.
  */
 import type { Galaxy } from '../galaxy-model';
+import { groupsOf, type Grouping } from './grouping';
 import { seededRandom } from '../space/starfield';
 
 export const LAYOUT = {
@@ -28,11 +29,15 @@ export const LAYOUT = {
 	/** Star size, from the least linked note to the most linked one. */
 	minStarSize: 1.3,
 	maxStarSize: 3.4,
+	/** Without grouping, how much of the disc each star gets to itself. */
+	starArea: 250,
 	/** How long the innermost orbit takes to go round once, in seconds. */
 	innerLapSeconds: 90,
 	/** How much slower outer orbits are: 0 would be all the same, 1.5 would be like planets. */
 	slowdown: 0.8,
 } as const;
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 /** A note's star: where it sits, how it moves and how it looks. */
 export interface StarPlacement {
@@ -53,7 +58,7 @@ export interface StarPlacement {
 	brightness: number;
 }
 
-/** A top-level folder's orbit. */
+/** A group's orbit. */
 export interface OrbitPlacement {
 	name: string;
 	radius: number;
@@ -97,17 +102,19 @@ export function pickHome(galaxy: Galaxy): number | null {
 }
 
 /** Works out where everything in the galaxy goes. */
-export function layoutGalaxy(galaxy: Galaxy): GalaxyLayout {
+export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): GalaxyLayout {
 	const home = pickHome(galaxy);
 	const links = countLinks(galaxy);
+	const groups = groupsOf(galaxy, grouping);
 
-	// The notes of each folder, leaving out the center note.
+	// The notes of each folder (or tag), leaving out the center note.
 	const members = new Map<string, number[]>();
-	galaxy.notes.forEach((note, i) => {
-		if (i === home || note.orbit === null) return;
-		const list = members.get(note.orbit) ?? [];
+	galaxy.notes.forEach((_, i) => {
+		const group = groups[i]!;
+		if (i === home || group === null) return;
+		const list = members.get(group) ?? [];
 		list.push(i);
-		members.set(note.orbit, list);
+		members.set(group, list);
 	});
 
 	// Smaller folders go inside, so stars end up spread about evenly.
@@ -134,6 +141,15 @@ export function layoutGalaxy(galaxy: Galaxy): GalaxyLayout {
 			belt = { inner, outer: inner + LAYOUT.beltWidth };
 		}
 	});
+
+	// Without grouping, the stars fill a disc instead, with the belt around it.
+	const loose = grouping === 'none' ? galaxy.notes.map((_, i) => i).filter((i) => i !== home) : [];
+	const discRadius = (share: number) =>
+		Math.sqrt(LAYOUT.firstOrbit ** 2 + (share * loose.length * LAYOUT.starArea) / Math.PI);
+	if (loose.length > 0) {
+		const inner = discRadius(1) + LAYOUT.beltMargin;
+		belt = { inner, outer: inner + LAYOUT.beltWidth };
+	}
 
 	// Shrink everything to fit if the vault has grown very big.
 	const rawEdge = Math.max(radii[radii.length - 1] ?? 0, belt.outer) + LAYOUT.scatter;
@@ -176,8 +192,19 @@ export function layoutGalaxy(galaxy: Galaxy): GalaxyLayout {
 			stars.push(makeStar(note, o, radius, angle, random));
 		});
 	});
+
+	// The most linked notes go nearest the center, each a golden angle further
+	// round than the last: that fills a disc evenly, like the seeds of a sunflower.
+	loose.sort((a, b) => links[b]! - links[a]! || galaxy.notes[a]!.path.localeCompare(galaxy.notes[b]!.path));
+	loose.forEach((note, k) => {
+		const random = seededRandom(hash(galaxy.notes[note]!.path));
+		const radius = discRadius((k + 0.5) / loose.length) * shrink;
+		stars.push(makeStar(note, -1, radius, k * GOLDEN_ANGLE, random));
+	});
+
+	// Grouped by folder, the notes in the vault's main folder sit close to the center.
 	galaxy.notes.forEach((note, i) => {
-		if (i === home || note.orbit !== null) return;
+		if (grouping === 'none' || i === home || groups[i] !== null) return;
 		const random = seededRandom(hash(note.path));
 		const radius = LAYOUT.coreRadius * (0.55 + 0.45 * random());
 		stars.push(makeStar(i, -1, radius, random() * 2 * Math.PI, random));
@@ -193,7 +220,10 @@ export function layoutGalaxy(galaxy: Galaxy): GalaxyLayout {
 }
 
 /** Where a star is at a given time (in seconds), as [x, y, z] with y pointing up. */
-export function starPosition(star: StarPlacement, seconds: number): [number, number, number] {
+export function starPosition(
+	star: Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>,
+	seconds: number,
+): [number, number, number] {
 	const angle = star.angle + star.speed * seconds;
 	return [star.radius * Math.cos(angle), star.height, star.radius * Math.sin(angle)];
 }

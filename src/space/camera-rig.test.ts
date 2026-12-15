@@ -163,3 +163,27 @@ test('flying to the center keeps the direction you were looking from', () => {
 	run(rig, 4);
 	near(rig.view.azimuth, azimuth);
 });
+
+test('flying between far stars rises on the way, to show where you are', () => {
+	const rig = new CameraRig();
+	rig.flyTo([100, 0, 0], 45);
+	run(rig, 4);
+	rig.flyTo([-100, 0, 0], 45, 3);
+	run(rig, 1.5);
+	assert.ok(rig.view.radius > 60, `only ${rig.view.radius} away halfway`);
+	assert.equal(rig.isFlying, true);
+	run(rig, 2);
+	near(rig.view.radius, 45);
+	assert.equal(rig.isFlying, false);
+});
+
+test('look from another view glides there, looking at the center', () => {
+	const rig = new CameraRig();
+	rig.flyTo([30, 1, 40], 45);
+	run(rig, 4);
+	rig.lookFrom({ radius: 300, polar: 0.05, azimuth: 0 });
+	run(rig, 3);
+	near(rig.view.radius, 300);
+	near(rig.view.polar, 0.05);
+	near(Math.hypot(...rig.target), 0);
+});

@@ -50,6 +50,8 @@ interface Glide {
 	to: CameraView;
 	fromTarget: Point;
 	toTarget: Point;
+	/** How much further away the camera gets on the way. */
+	rise: number;
 	seconds: number;
 	/** 0 at the start, 1 at the end. */
 	progress: number;
@@ -88,18 +90,34 @@ export class CameraRig {
 
 	/** Glides back to the start view, taking the short way round. */
 	reset(): void {
-		this.startGlide(START_VIEW, [0, 0, 0], LIMITS.resetSeconds);
+		this.lookFrom(START_VIEW);
+	}
+
+	/** Glides to another view of the center, taking the short way round. */
+	lookFrom(view: CameraView): void {
+		this.startGlide(view, [0, 0, 0], LIMITS.resetSeconds);
 	}
 
 	/**
 	 * Flies to a point and ends up looking at it from `radius` away, from the
-	 * outside, so the rest of the galaxy is behind it.
+	 * outside, so the rest of the galaxy is behind it. On a long flight the camera
+	 * rises on the way, so you can see where you are going.
 	 */
-	flyTo(point: Point, radius: number): void {
+	flyTo(point: Point, radius: number, seconds: number = LIMITS.flySeconds): void {
 		const [x, , z] = point;
 		const inTheMiddle = Math.hypot(x, z) < 1e-6; // no outside there: keep looking from the same side
 		const azimuth = inTheMiddle ? this.view.azimuth : Math.atan2(x, z);
-		this.startGlide({ radius, polar: START_VIEW.polar, azimuth }, point, LIMITS.flySeconds);
+		this.startGlide({ radius, polar: START_VIEW.polar, azimuth }, point, seconds);
+	}
+
+	/** True while flying to a star or gliding to a view. */
+	get isFlying(): boolean {
+		return this.glide !== null;
+	}
+
+	/** Turns the camera a little further round, for the slow drift during the tour. */
+	turn(angle: number): void {
+		if (!this.glide) this.view.azimuth += angle;
 	}
 
 	/** Moves the camera on by one frame that lasted `seconds`. */
@@ -108,7 +126,8 @@ export class CameraRig {
 		if (glide) {
 			glide.progress = Math.min(1, glide.progress + seconds / glide.seconds);
 			const t = easeInOutCubic(glide.progress);
-			this.view.radius = lerp(glide.from.radius, glide.to.radius, t);
+			this.view.radius =
+				lerp(glide.from.radius, glide.to.radius, t) + glide.rise * Math.sin(Math.PI * t);
 			this.view.polar = lerp(glide.from.polar, glide.to.polar, t);
 			this.view.azimuth = lerp(glide.from.azimuth, glide.to.azimuth, t);
 			this.target = [
@@ -167,11 +186,16 @@ export class CameraRig {
 
 	/** Starts a smooth flight to another view, taking the short way round. */
 	private startGlide(view: CameraView, target: Point, seconds: number): void {
+		const [x, y, z] = this.target;
+		const distance = Math.hypot(target[0] - x, target[1] - y, target[2] - z);
+		// Only between close-up views: going back to a wide view rises by itself.
+		const closeUp = Math.max(view.radius, this.view.radius) < START_VIEW.radius / 2;
 		this.glide = {
 			from: { ...this.view },
 			to: { ...view, azimuth: this.view.azimuth + shortestTurn(this.view.azimuth, view.azimuth) },
 			fromTarget: this.target,
 			toTarget: target,
+			rise: closeUp ? distance * 0.35 : 0,
 			seconds,
 			progress: 0,
 		};

@@ -10,19 +10,33 @@ import { CameraRig } from './camera-rig';
 import { GalaxyObjects, SPHERE_RADIUS } from './galaxy-objects';
 import { pickPoint, wasClick, type PointerMoment, type ScreenPoint } from './picking';
 import { RenderLoop } from './render-loop';
+import { cameraFor, FIELD_OF_VIEW, type ViewName } from './views';
 import { createNebula, createStars, NEBULA_RADIUS } from './sky';
 
 /** Never draw at more than twice the screen's pixel density: sharper isn't visible, just slower. */
 const MAX_PIXEL_RATIO = 2;
 
+/** How far the picture is shifted up, as a share of its height, to leave room for the key bar. */
+const SHIFT_UP = 0.06;
+
 /** Gap between the center sphere and its label, in pixels. */
 const LABEL_GAP = 8;
+
+/** The label's height, and how much room under it counts as plenty, in pixels. */
+const LABEL_HEIGHT = 28;
+const LABEL_ROOM = 24;
 
 /** How quickly the galaxy slows to a stop while a star is hovered, and speeds up again after. */
 const HOVER_BRAKING = 6;
 
 /** How close the camera gets to a star it flies to. */
 const FLY_DISTANCE = 55;
+
+/** The auto tour: how long each flight and each stop takes (in seconds), and how fast it drifts round a star. */
+const TOUR = { flySeconds: 3.5, staySeconds: 3, drift: 0.05 };
+
+/** The time-lapse carries on for this many notes after the last, so its last flashes can fade. */
+const TIMELAPSE_TAIL = 10;
 
 /** Where a star's name sits, relative to the star, in pixels. */
 const HOVER_LABEL_OFFSET = { x: 12, y: -8 };
@@ -32,6 +46,26 @@ type TabWindow = Window & {
 	ResizeObserver: typeof ResizeObserver;
 	IntersectionObserver: typeof IntersectionObserver;
 };
+
+/** The auto tour, while it runs. */
+interface Tour {
+	route: readonly number[];
+	/** Which stop it's at or flying to, and how long it has been there, in seconds. */
+	stop: number;
+	stayed: number;
+	onStop: (stop: number) => void;
+	onEnd: () => void;
+}
+
+/** The time-lapse, while it plays. */
+interface Timelapse {
+	notes: number;
+	/** How many notes have appeared (with a fraction), and how many appear each second. */
+	shown: number;
+	perSecond: number;
+	onAppear: (shown: number) => void;
+	onEnd: () => void;
+}
 
 /** What the center's label says. */
 export interface CenterLabel {
@@ -46,7 +80,7 @@ export class SpaceScene {
 	private readonly canvas: HTMLCanvasElement;
 	private readonly renderer: WebGLRenderer;
 	private readonly scene = new Scene();
-	private readonly camera = new PerspectiveCamera(50, 1, 0.5, NEBULA_RADIUS * 2);
+	private readonly camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.5, NEBULA_RADIUS * 2);
 	private readonly rig = new CameraRig();
 	private readonly stars;
 	private readonly nebula;
@@ -75,6 +109,16 @@ export class SpaceScene {
 	private matches: readonly number[] | null = null;
 	/** The note the camera flew to, until it goes back to the start view. */
 	private focused: number | null = null;
+	/** The note whose links are lit: the hovered one, or the one the tour is at. */
+	private lit: number | null = null;
+	private tour: Tour | null = null;
+	private timelapse: Timelapse | null = null;
+	/** The galaxy's outer edge. */
+	private galaxyRadius = 0;
+	/** The dust belt's inner edge. */
+	private beltInner = 0;
+	/** The view of the whole galaxy the camera was last sent to. */
+	private view: ViewName = 'tilted';
 	/** Where the mouse is over the picture, in CSS pixels, or null when it's elsewhere. */
 	private pointer: { x: number; y: number } | null = null;
 
@@ -141,17 +185,27 @@ export class SpaceScene {
 		this.listenToInput();
 	}
 
-	/** Shows this galaxy, replacing the one shown before (if any). */
-	setGalaxy(galaxy: Galaxy, layout: GalaxyLayout, label: CenterLabel | null): void {
+	/**
+	 * Shows this galaxy, replacing the one shown before (if any).
+	 * @param glide true if it's the same vault grouped another way: the stars
+	 * then glide to their new orbits.
+	 */
+	setGalaxy(galaxy: Galaxy, layout: GalaxyLayout, label: CenterLabel | null, glide = false): void {
+		this.stopTour();
+		this.stopTimelapse();
+		const from = glide && this.galaxy ? this.galaxy.currentPlaces(this.galaxyTime) : null;
 		if (this.galaxy) {
 			this.scene.remove(this.galaxy.group);
 			this.galaxy.dispose();
 		}
-		this.galaxy = new GalaxyObjects(galaxy, layout);
+		this.galaxy = new GalaxyObjects(galaxy, layout, from);
+		this.galaxyRadius = layout.radius;
+		this.beltInner = layout.belt.inner;
 		this.scene.add(this.galaxy.group);
 		this.noteNames = galaxy.notes.map((note) => note.name);
 		this.homeNote = layout.home;
 		this.hovered = null;
+		this.lit = null;
 		this.named = null;
 		this.hoverLabel.hide();
 		// Positions in the old galaxy mean nothing in the new one.
@@ -174,16 +228,16 @@ export class SpaceScene {
 	 */
 	setMatches(matches: readonly number[] | null): void {
 		this.matches = matches;
-		this.galaxy?.highlight(this.hovered, matches);
+		this.galaxy?.highlight(this.lit, matches);
 	}
 
 	/** Flies the camera to a note's star and holds the galaxy still. */
-	flyTo(note: number): void {
+	flyTo(note: number, seconds?: number): void {
 		this.timeSpeed = 0; // at once, so the star is still there on arrival
 		const position = this.galaxy?.notePosition(note, this.galaxyTime);
 		if (!position) return;
 		this.focused = note;
-		this.rig.flyTo(position, FLY_DISTANCE);
+		this.rig.flyTo(position, FLY_DISTANCE, seconds);
 	}
 
 	/** True if the camera flew to a star and hasn't gone back since. */
@@ -193,12 +247,101 @@ export class SpaceScene {
 
 	/** Glides back to the start view. */
 	resetView(): void {
+		this.lookFrom('tilted');
+	}
+
+	get currentView(): ViewName {
+		return this.view;
+	}
+
+	/** Glides to one of the three views of the whole galaxy. */
+	lookFrom(view: ViewName): void {
+		this.stopTour();
 		this.focused = null;
-		this.rig.reset();
+		this.view = view;
+		this.rig.lookFrom(cameraFor(view, this.galaxyRadius, this.camera.aspect));
+	}
+
+	/**
+	 * Starts the auto tour along these notes, over and over.
+	 * @param onStop is called with each stop (its position in `route`) as the camera sets off for it.
+	 * @param onEnd is called when the tour stops, whatever stopped it.
+	 */
+	startTour(route: readonly number[], onStop: (stop: number) => void, onEnd: () => void): void {
+		this.stopTour();
+		if (route.length === 0) return;
+		this.tour = { route, stop: 0, stayed: 0, onStop, onEnd };
+		this.flyToStop(this.tour);
+	}
+
+	/** Stops the tour where it is. */
+	stopTour(): void {
+		const tour = this.tour;
+		this.tour = null;
+		tour?.onEnd();
+	}
+
+	get isTouring(): boolean {
+		return this.tour !== null;
+	}
+
+	private flyToStop(tour: Tour): void {
+		tour.stayed = 0;
+		this.flyTo(tour.route[tour.stop]!, TOUR.flySeconds);
+		tour.onStop(tour.stop);
+	}
+
+	/** Drifts slowly round the star the tour is at, and sets off for the next one when it's time. */
+	private updateTour(seconds: number): void {
+		const tour = this.tour;
+		if (!tour || this.rig.isFlying) return;
+		this.rig.turn(seconds * TOUR.drift);
+		tour.stayed += seconds;
+		if (tour.stayed < TOUR.staySeconds) return;
+		tour.stop = (tour.stop + 1) % tour.route.length;
+		this.flyToStop(tour);
+	}
+
+	/**
+	 * Plays the time-lapse: notes appear one by one, oldest first.
+	 * @param onAppear is called with how many notes have appeared, each time that changes.
+	 * @param onEnd is called when it's over, or when something stops it.
+	 */
+	playTimelapse(notes: number, seconds: number, onAppear: (shown: number) => void, onEnd: () => void): void {
+		this.stopTimelapse();
+		if (notes === 0) return;
+		this.timelapse = { notes, shown: 0, perSecond: notes / seconds, onAppear, onEnd };
+		this.galaxy?.setShown(0);
+		onAppear(0);
+	}
+
+	/** Stops the time-lapse and shows every note again. */
+	stopTimelapse(): void {
+		const timelapse = this.timelapse;
+		this.timelapse = null;
+		this.galaxy?.setShown(null);
+		timelapse?.onEnd();
+	}
+
+	get isPlayingTimelapse(): boolean {
+		return this.timelapse !== null;
+	}
+
+	private updateTimelapse(seconds: number): void {
+		const timelapse = this.timelapse;
+		if (!timelapse) return;
+		const before = Math.min(timelapse.notes, Math.floor(timelapse.shown));
+		timelapse.shown += seconds * timelapse.perSecond;
+		const now = Math.min(timelapse.notes, Math.floor(timelapse.shown));
+		if (now !== before) timelapse.onAppear(now);
+		if (timelapse.shown >= timelapse.notes + TIMELAPSE_TAIL) this.stopTimelapse();
+		else this.galaxy?.setShown(timelapse.shown);
 	}
 
 	/** Stops drawing for good and frees the graphics memory: called when the tab closes. */
 	dispose(): void {
+		this.tour = null;
+		this.timelapse = null;
 		this.loop.dispose();
 		this.listeners.abort();
 		this.resizeObserver.disconnect();
@@ -224,6 +367,9 @@ export class SpaceScene {
 		this.timeSpeed += (targetSpeed - this.timeSpeed) * (1 - Math.exp(-seconds * HOVER_BRAKING));
 		this.galaxyTime += seconds * this.timeSpeed;
 		this.rig.update(seconds);
+		this.updateTour(seconds);
+		this.updateTimelapse(seconds);
+		this.galaxy?.advance(seconds);
 		this.updateHover();
 		this.draw();
 	}
@@ -266,8 +412,12 @@ export class SpaceScene {
 
 		if (found !== this.hovered) {
 			this.hovered = found;
-			this.galaxy.highlight(found, this.matches);
 			this.canvas.toggleClass('is-pointing', found !== null);
+		}
+		const lit = found ?? (this.tour ? this.focused : null);
+		if (lit !== this.lit) {
+			this.lit = lit;
+			this.galaxy.highlight(lit, this.matches);
 		}
 		this.showName(points.find((point) => point.id === (found ?? this.focused)));
 	}
@@ -289,7 +439,11 @@ export class SpaceScene {
 		}
 	}
 
-	/** Keeps the center's label just under the center sphere, wherever the camera is. */
+	/**
+	 * Keeps the center's label just under the center sphere, wherever the camera
+	 * is. Seen from the side, the dust belt covers that spot, so there the label
+	 * slides down to just below the galaxy.
+	 */
 	private placeLabel(): void {
 		if (!this.galaxy) return;
 		this.center.set(0, 0, 0).project(this.camera);
@@ -298,10 +452,34 @@ export class SpaceScene {
 		const x = ((this.center.x + 1) / 2) * this.width;
 		const y = ((1 - this.center.y) / 2) * this.height;
 		const sphereOnScreen = (SPHERE_RADIUS * this.pixelsPerUnit()) / this.camera.position.length();
+		let top = y + sphereOnScreen + LABEL_GAP;
+		const belt = this.lowestOnScreen(this.beltInner);
+		const edge = this.lowestOnScreen(this.galaxyRadius);
+		if (belt !== null && edge !== null) {
+			const room = (belt - top - LABEL_HEIGHT) / LABEL_ROOM;
+			const squeezed = 1 - Math.min(1, Math.max(0, room));
+			top += (edge + LABEL_GAP * 2 - top) * squeezed;
+		}
 		this.label.setCssProps({
 			'--galaxy-viewer-label-x': `${x.toFixed(1)}px`,
-			'--galaxy-viewer-label-y': `${(y + sphereOnScreen + LABEL_GAP).toFixed(1)}px`,
+			'--galaxy-viewer-label-y': `${top.toFixed(1)}px`,
 		});
+	}
+
+	/**
+	 * How far down the picture a circle around the center reaches, in CSS pixels,
+	 * or null if part of it is behind the camera.
+	 */
+	private lowestOnScreen(radius: number): number | null {
+		const { x, z } = this.camera.position;
+		const flat = Math.hypot(x, z) || 1;
+		let lowest = -Infinity;
+		for (const side of [1, -1]) { // the point nearest the camera, and the one furthest away
+			this.center.set((side * radius * x) / flat, 0, (side * radius * z) / flat).project(this.camera);
+			if (this.center.z > 1) return null;
+			lowest = Math.max(lowest, ((1 - this.center.y) / 2) * this.height);
+		}
+		return lowest;
 	}
 
 	/** CSS pixels per galaxy unit, one unit away from the camera. */
@@ -325,7 +503,9 @@ export class SpaceScene {
 			this.renderer.setSize(this.width, this.height, false);
 			this.stars.material.uniforms.uPixelRatio!.value = this.currentPixelRatio;
 			this.camera.aspect = this.width / this.height;
-			this.camera.updateProjectionMatrix();
+			this.camera.setViewOffset(
+				this.width, this.height, 0, this.height * SHIFT_UP, this.width, this.height,
+			); // also updates the camera's projection
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}
 		this.updateDrawing();
@@ -344,6 +524,7 @@ export class SpaceScene {
 			'pointerdown',
 			(event) => {
 				if (event.button !== 0 || this.dragPointer !== null) return;
+				this.stopTour(); // you're taking over the camera
 				this.dragPointer = event.pointerId;
 				this.pressedAt = { x: event.offsetX, y: event.offsetY, time: event.timeStamp };
 				this.dragged = false;
@@ -390,6 +571,7 @@ export class SpaceScene {
 			'wheel',
 			(event) => {
 				event.preventDefault(); // don't scroll anything else
+				this.stopTour();
 				// Some mice report lines or pages instead of pixels.
 				const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
 				this.rig.zoom(event.deltaY * scale);

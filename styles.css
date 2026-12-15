@@ -50,6 +50,7 @@
 	font-family: var(--font-monospace);
 	text-align: center;
 	text-transform: uppercase;
+	text-shadow: 0 0 3px #000, 0 0 5px #000, 0 0 9px #000, 0 0 14px #000; /* readable over the dust belt */
 	white-space: nowrap;
 	pointer-events: none;
 	user-select: none;
@@ -273,4 +274,65 @@
 
 .galaxy-viewer-search-count:empty {
 	display: none;
+}
+
+/*
+ * The bottom of the galaxy: a caption that comes and goes, the tagline and the
+ * key bar. The mouse goes straight through them to the galaxy.
+ */
+.galaxy-viewer-hud {
+	position: absolute;
+	z-index: 1;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	padding: 24px 16px 14px;
+	background: linear-gradient(transparent, rgba(2, 2, 3, 0.8) 70%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	pointer-events: none;
+	user-select: none;
+}
+
+.galaxy-viewer-caption {
+	min-height: 16px;
+	margin-bottom: 14px;
+	font-family: var(--font-monospace);
+	font-size: 11px;
+	letter-spacing: 0.16em;
+	text-transform: uppercase;
+	color: rgba(255, 255, 255, 0.85);
+	text-shadow: 0 0 6px #000;
+	opacity: 0;
+	transition: opacity 0.4s ease;
+}
+
+.galaxy-viewer-caption.is-shown {
+	opacity: 1;
+}
+
+.galaxy-viewer-tagline {
+	margin-bottom: 7px;
+	font-size: 12px;
+	color: rgba(255, 255, 255, 0.5);
+}
+
+.galaxy-viewer-keys {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 3px 22px;
+	font-family: var(--font-monospace);
+	font-size: 9px;
+	letter-spacing: 0.2em;
+	text-transform: uppercase;
+	white-space: pre;
+	color: rgba(255, 255, 255, 0.34);
+	text-shadow: 0 0 4px #000;
+}
+
+.galaxy-viewer-key-name {
+	color: rgba(255, 255, 255, 0.78);
 }

@@ -10,6 +10,10 @@ export interface NoteFile {
 	path: string;
 	/** File name without ".md", e.g. "Plan". */
 	basename: string;
+	/** Its tags as Obsidian gives them, e.g. "#work" or "#work/ideas". */
+	tags?: readonly string[];
+	/** When it was created, in ms since 1970. */
+	created?: number;
 }
 
 /**
@@ -26,6 +30,10 @@ export interface GalaxyNote {
 	name: string;
 	/** The top-level folder the note is in, or null if it's in the vault's main folder. */
 	orbit: string | null;
+	/** Its top-level tags in lower case, without the #, e.g. "work". */
+	tags: string[];
+	/** When it was created, in ms since 1970. */
+	created: number;
 }
 
 /** A link from one note to another, as positions in {@link Galaxy.notes}. */
@@ -49,6 +57,8 @@ export function buildGalaxy(files: readonly NoteFile[], linkIndex: LinkIndex): G
 		path: file.path,
 		name: file.basename,
 		orbit: topFolder(file.path),
+		tags: topTags(file.tags ?? []),
+		created: file.created ?? 0,
 	}));
 
 	const orbits = [...new Set(notes.map((note) => note.orbit))]
@@ -80,14 +90,14 @@ export function totalsText(galaxy: Galaxy): string {
 	].join(' · ');
 }
 
-/** The stats line under the center sphere, e.g. "104 notes · 6 orbits". */
-export function statsText(galaxy: Galaxy): string {
-	return [countOf(galaxy.notes.length, 'note'), countOf(galaxy.orbits.length, 'orbit')].join(' · ');
+/** "1 note", "2 notes", "0 notes". */
+export function countOf(count: number, word: string): string {
+	return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** "1 note", "2 notes", "0 notes". */
-function countOf(count: number, word: string): string {
-	return `${count} ${word}${count === 1 ? '' : 's'}`;
+/** "#Work/ideas" and "#work" → "work", once. */
+function topTags(tags: readonly string[]): string[] {
+	return [...new Set(tags.map((tag) => tag.replace(/^#/, '').split('/')[0]!.toLowerCase()))];
 }
 
 /** "Projects/Old/Plan.md" → "Projects"; "Home.md" → null. */

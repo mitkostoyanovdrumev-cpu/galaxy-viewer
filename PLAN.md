@@ -55,11 +55,11 @@ Done when: I can read any note without leaving the galaxy.
 Done when: I can find a note by name in a few keystrokes.
 
 ## Milestone 7: Modes
-- [ ] `G` changes the grouping: folders → tags → none.
-- [ ] `O` changes the view: tilted → top-down → side.
-- [ ] `A` starts the auto tour: the camera glides from note to note and shows their names.
-- [ ] `T` plays the time-lapse: notes appear in the order they were created.
-- [ ] Add the tagline and key bar at the bottom.
+- [x] `G` changes the grouping: folders → tags → none.
+- [x] `O` changes the view: tilted → top-down → side.
+- [x] `A` starts the auto tour: the camera glides from note to note and shows their names.
+- [x] `T` plays the time-lapse: notes appear in the order they were created.
+- [x] Add the tagline and key bar at the bottom.
 
 Done when: every key in the key bar works.
 

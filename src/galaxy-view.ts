@@ -1,15 +1,31 @@
 import { ItemView, Scope, type TFile } from 'obsidian';
-import { statsText, totalsText, type Galaxy } from './galaxy-model';
+import { totalsText, type Galaxy } from './galaxy-model';
+import { groupingStats, nextGrouping, type Grouping } from './galaxy/grouping';
 import { layoutGalaxy } from './galaxy/layout';
 import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
+import { appearanceOrder, timelapseSeconds, tourRoute } from './galaxy/modes';
+import { Hud } from './hud';
 import { NotePanel } from './note-panel';
 import { readGalaxy } from './read-vault';
 import { findMatches } from './search';
 import { SearchBox } from './search-box';
 import { SpaceScene, type CenterLabel } from './space/space-scene';
+import { nextView, type ViewName } from './space/views';
 
 /** The type name Obsidian uses for galaxy tabs. */
 export const VIEW_TYPE_GALAXY = 'galaxy-viewer';
+
+const GROUPING_CAPTIONS: Record<Grouping, string> = {
+	folders: 'Grouped by folder',
+	tags: 'Grouped by tag',
+	none: 'No grouping',
+};
+
+const VIEW_CAPTIONS: Record<ViewName, string> = {
+	tilted: 'Tilted view',
+	'top-down': 'Top-down view',
+	side: 'Side view',
+};
 
 /**
  * The galaxy tab: the vault as a 3D galaxy you can fly around. Clicking a star
@@ -19,16 +35,21 @@ export const VIEW_TYPE_GALAXY = 'galaxy-viewer';
 export class GalaxyView extends ItemView {
 	/** The small "104 notes · 6 orbits · 358 links" text. */
 	private totalsEl: HTMLElement | null = null;
-	/** The 3D scene, the note panel and the search box, while the tab is open. */
+	/** The 3D scene, the note panel, the search box and the key bar, while the tab is open. */
 	private space: SpaceScene | null = null;
 	private panel: NotePanel | null = null;
 	private search: SearchBox | null = null;
+	private hud: Hud | null = null;
+	/** What G has been set to. */
+	private grouping: Grouping = 'folders';
 	/** The notes the search found, best first. */
 	private matches: number[] = [];
 	/** The vault on show, its link lines, and its totals (to tell when the vault has changed). */
 	private galaxy: Galaxy | null = null;
 	private pairs: LinkPair[] = [];
 	private shownTotals = '';
+	/** The center note, as its position in `galaxy.notes`. */
+	private home: number | null = null;
 
 	getViewType(): string {
 		return VIEW_TYPE_GALAXY;
@@ -55,6 +76,7 @@ export class GalaxyView extends ItemView {
 			onType: () => this.runSearch(),
 			onEnter: () => this.flyToFirstMatch(),
 		});
+		this.hud = new Hud(this.contentEl);
 		this.showVault();
 
 		// Keys that only work while this tab is active.
@@ -64,9 +86,14 @@ export class GalaxyView extends ItemView {
 		this.scope.register(null, '/', (event) => {
 			if (event.ctrlKey || event.altKey || event.metaKey) return true; // someone else's shortcut
 			if (!this.search || this.search.isFocused) return true; // typing a / in the box
+			this.stopModes();
 			this.search.focus();
 			return false;
 		});
+		this.registerKey('G', () => this.changeGrouping());
+		this.registerKey('O', () => this.changeView());
+		this.registerKey('A', () => this.toggleTour());
+		this.registerKey('T', () => this.toggleTimelapse());
 
 		// Obsidian may still be indexing links when the tab opens (for example
 		// right after the app starts), so look again each time it finishes.
@@ -81,8 +108,19 @@ export class GalaxyView extends ItemView {
 		this.panel = null;
 		this.search?.dispose();
 		this.search = null;
+		this.hud?.dispose();
+		this.hud = null;
 		this.contentEl.empty();
 		this.totalsEl = null;
+	}
+
+	/** Makes a letter key do something in the galaxy, except while you're typing. */
+	private registerKey(key: string, action: () => void): void {
+		this.scope?.register([], key, (event) => {
+			if ((event.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable="true"]')) return true;
+			if (!event.repeat) action(); // holding the key down counts once
+			return false;
+		});
 	}
 
 	/** Reads the vault and shows it, unless nothing has changed since last time. */
@@ -94,15 +132,99 @@ export class GalaxyView extends ItemView {
 		this.galaxy = galaxy;
 		this.pairs = linkPairs(galaxy.links);
 		this.totalsEl?.setText(totals);
-		const layout = layoutGalaxy(galaxy);
-		this.space?.setGalaxy(galaxy, layout, centerLabel(galaxy, layout.home));
+		this.arrange(false);
+	}
+
+	/**
+	 * Lays the vault out with the current grouping and shows it.
+	 * @param glide true if only the grouping changed: the stars then glide to their new orbits.
+	 */
+	private arrange(glide: boolean): void {
+		if (!this.galaxy) return;
+		const layout = layoutGalaxy(this.galaxy, this.grouping);
+		this.home = layout.home;
+		const label = centerLabel(this.galaxy, layout.home, this.grouping);
+		this.space?.setGalaxy(this.galaxy, layout, label, glide);
 		this.runSearch(); // a search that was on carries on in the new galaxy
+	}
+
+	/** G: folders → tags → none. */
+	private changeGrouping(): void {
+		this.grouping = nextGrouping(this.grouping);
+		this.arrange(true);
+		this.hud?.flash(GROUPING_CAPTIONS[this.grouping]);
+	}
+
+	/** O: tilted → top-down → side. */
+	private changeView(): void {
+		if (!this.space) return;
+		const view = nextView(this.space.currentView);
+		this.space.lookFrom(view);
+		this.hud?.flash(VIEW_CAPTIONS[view]);
+	}
+
+	/** A: starts the auto tour, or stops it and goes back to the whole galaxy. */
+	private toggleTour(): void {
+		if (!this.space || !this.galaxy) return;
+		if (this.space.isTouring) {
+			this.space.resetView();
+			return;
+		}
+		this.clearTheStage();
+		const route = tourRoute(this.galaxy.notes.length, this.pairs, this.home);
+		this.space.startTour(
+			route,
+			(stop) => this.hud?.show(`Auto tour · ${stop + 1} of ${route.length}`),
+			() => this.hud?.clear(),
+		);
+	}
+
+	/** T: plays the time-lapse, or stops it. */
+	private toggleTimelapse(): void {
+		if (!this.space || !this.galaxy) return;
+		if (this.space.isPlayingTimelapse) {
+			this.space.stopTimelapse();
+			return;
+		}
+		this.clearTheStage();
+		if (this.space.isFocused) this.space.resetView(); // the time-lapse is about the whole galaxy
+		const notes = this.galaxy.notes;
+		const dates: number[] = [];
+		appearanceOrder(notes).forEach((place, note) => (dates[place] = notes[note]!.created));
+		this.space.playTimelapse(
+			notes.length,
+			timelapseSeconds(notes.length),
+			(shown) => {
+				const date = new Date(dates[Math.max(0, shown - 1)]!).toLocaleDateString(undefined, {
+					day: 'numeric',
+					month: 'short',
+					year: 'numeric',
+				});
+				this.hud?.show(`${date} · ${shown} of ${notes.length}`);
+			},
+			() => this.hud?.clear(),
+		);
+	}
+
+	/** Stops the tour and the time-lapse. */
+	private stopModes(): void {
+		this.space?.stopTour();
+		this.space?.stopTimelapse();
+	}
+
+	/** Makes room for the tour or the time-lapse: nothing else running or in the way. */
+	private clearTheStage(): void {
+		this.stopModes();
+		this.panel?.hide();
+		this.search?.clear();
+		this.runSearch();
 	}
 
 	/** Lights up the notes that match what's in the search box. */
 	private runSearch(): void {
 		const query = this.search?.query ?? '';
 		const searching = query.trim() !== '';
+		if (searching) this.stopModes();
 		this.matches = findMatches(this.galaxy?.notes.map((note) => note.name) ?? [], query);
 		this.search?.showCount(searching ? this.matches.length : null);
 		this.space?.setMatches(searching ? this.matches : null);
@@ -118,11 +240,19 @@ export class GalaxyView extends ItemView {
 
 	/**
 	 * Esc: goes back one step. Closes the panel (unless you're typing a search),
-	 * or else leaves the search. Returns false if there was nothing to go back from.
+	 * or else stops the tour or the time-lapse, or else leaves the search. Returns false if there was nothing to go back from.
 	 */
 	private goBack(): boolean {
 		if (this.panel?.isOpen && !this.search?.isFocused) {
 			this.panel.hide();
+			return true;
+		}
+		if (this.space?.isPlayingTimelapse) {
+			this.space.stopTimelapse();
+			return true;
+		}
+		if (this.space?.isTouring) {
+			this.space.resetView();
 			return true;
 		}
 		if (this.search && (this.search.isFocused || this.search.query !== '' || this.space?.isFocused)) {
@@ -154,6 +284,6 @@ export class GalaxyView extends ItemView {
 }
 
 /** The center note's name and the stats line under it, or null for an empty vault. */
-function centerLabel(galaxy: Galaxy, home: number | null): CenterLabel | null {
-	return home === null ? null : { name: galaxy.notes[home]!.name, stats: statsText(galaxy) };
+function centerLabel(galaxy: Galaxy, home: number | null, grouping: Grouping): CenterLabel | null {
+	return home === null ? null : { name: galaxy.notes[home]!.name, stats: groupingStats(galaxy, grouping) };
 }

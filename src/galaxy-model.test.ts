@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGalaxy, statsText, totalsText, type Galaxy } from './galaxy-model';
+import { buildGalaxy, totalsText, type Galaxy } from './galaxy-model';
 
 const files = [
 	{ path: 'Home.md', basename: 'Home' },
@@ -77,9 +77,4 @@ test('totals line uses "1 note", "1 orbit", "1 link" for one', () => {
 
 test('an empty vault gives zeros', () => {
 	assert.equal(totalsText(buildGalaxy([], {})), '0 notes · 0 orbits · 0 links');
-});
-
-test('the stats line under the center reads like "5 notes · 2 orbits"', () => {
-	assert.equal(statsText(buildGalaxy(files, {})), '5 notes · 2 orbits');
-	assert.equal(statsText(buildGalaxy([{ path: 'x.md', basename: 'x' }], {})), '1 note · 0 orbits');
 });
