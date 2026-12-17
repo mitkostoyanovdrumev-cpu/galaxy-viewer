@@ -72,10 +72,10 @@ Done when: every key in the key bar works.
 Done when: it looks as good as the reference and runs smoothly.
 
 ## Milestone 9: My project in the galaxy
-- [ ] Read a project folder outside the vault (`C:\Jarvis`): its code, start files and descriptions, never keys, logins or logs. Only read, never change anything.
-- [ ] Show it as its own small blue system just outside the rings, with lines between files that use each other.
-- [ ] Follow changes by itself while the galaxy is open, and light up the star that changed.
-- [ ] Clicking one of its stars shows what that file does and what it's connected to, with a button that shows it in its folder.
-- [ ] Search, hover, the tour and the time-lapse include it. A setting changes the folder or switches it off.
+- [x] Read a project folder outside the vault (`C:\Jarvis`): its code, start files and descriptions, never keys, logins or logs. Only read, never change anything.
+- [x] Show it as its own small blue system just outside the rings, with lines between files that use each other.
+- [x] Follow changes by itself while the galaxy is open, and light up the star that changed.
+- [x] Clicking one of its stars shows what that file does and what it's connected to, with a button that shows it in its folder.
+- [x] Search, hover, the tour and the time-lapse include it. A setting changes the folder or switches it off.
 
 Done when: I change something in Jarvis and see it in the galaxy.
