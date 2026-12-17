@@ -6,8 +6,8 @@
 export const STARFIELD = {
 	count: 9000,
 	/** The stars sit in a thick shell this far from the center, well beyond the camera. */
-	minRadius: 1350,
-	maxRadius: 3000,
+	minRadius: 1550,
+	maxRadius: 3200,
 	/** Size on screen, in pixels (before the soft edge fades out). */
 	minSize: 1.9,
 	maxSize: 6,

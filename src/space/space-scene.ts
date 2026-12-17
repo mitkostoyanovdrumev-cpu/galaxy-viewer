@@ -34,8 +34,8 @@ const HOVER_BRAKING = 6;
  */
 const HOLE_IDLE = 0.65;
 
-/** How close the camera gets to a star it flies to, and to the much bigger black hole. */
-const FLY_DISTANCE = { star: 80, center: 330 };
+/** How close the camera gets to a star it flies to, to the much bigger black hole, and to the project's whole system. */
+const FLY_DISTANCE = { star: 80, center: 330, project: 112 };
 
 /** The auto tour: how long each flight and each stop takes (in seconds), and how fast it drifts round a star. */
 const TOUR = { flySeconds: 3.5, staySeconds: 3, drift: 0.05 };
@@ -120,6 +120,8 @@ export class SpaceScene {
 	private timelapse: Timelapse | null = null;
 	/** The galaxy's outer edge. */
 	private galaxyRadius = 0;
+	/** How far everything reaches, the project's system included. */
+	private reach = 0;
 	/** The view of the whole galaxy the camera was last sent to. */
 	private view: ViewName = 'tilted';
 	/** Where the mouse is over the picture, in CSS pixels, or null when it's elsewhere. */
@@ -234,22 +236,24 @@ export class SpaceScene {
 		this.stopTimelapse();
 		const before = this.shown?.layout;
 		const places = origins && this.galaxy ? this.galaxy.currentPlaces(this.galaxyTime) : null;
-		const from = places && origins ? origins.map((old) => (old === null ? MIDDLE : places[old])) : null;
+		// New notes fly out from the middle of the galaxy, and the project's new files from its core.
+		const origin = (note: number) => (galaxy.notes[note]!.project && layout.project?.center) || MIDDLE;
+		const from = places && origins ? origins.map((old, i) => (old === null ? origin(i) : places[old])) : null;
 		const wasAt = this.focused === null ? null : this.galaxy?.notePosition(this.focused, this.galaxyTime);
 		const focused = stay && origins && this.focused !== null ? origins.indexOf(this.focused) : -1;
 		this.shown = { galaxy, layout };
-		if (this.galaxy) {
-			this.scene.remove(this.galaxy.group);
-			this.galaxy.dispose();
-		}
+		const old = this.galaxy;
+		if (old) this.scene.remove(old.group);
 		this.galaxy = new GalaxyObjects(galaxy, layout, {
 			brightness: this.brightness,
 			quality: this.quality,
 			dustShare: QUALITY[this.quality].dustShare,
 			from,
 			fadeIn: !before || !sameOrbits(before, layout),
+			clock: old?.seconds ?? 0,
 		});
 		this.galaxyRadius = layout.radius;
+		this.reach = layout.reach;
 		this.scene.add(this.galaxy.group);
 		this.noteNames = galaxy.notes.map((note) => note.name);
 		this.homeNote = layout.home;
@@ -268,8 +272,19 @@ export class SpaceScene {
 			this.resetView();
 		}
 
+		// When the project comes or goes, make sure everything fits in the picture again.
+		const projectChanged = before !== undefined && (before.project === null) !== (layout.project === null);
+		if (projectChanged && this.focused === null) this.lookFrom(this.view);
+
 		if (this.placed) this.draw();
 		else this.resize();
+		// Only now: the new galaxy has taken over the old one's shaders, so they needn't be made again.
+		old?.dispose();
+	}
+
+	/** Lights up these notes for a moment, because they have just changed. */
+	pulse(notes: ReadonlySet<number>): void {
+		this.galaxy?.pulse(notes);
 	}
 
 	/**
@@ -287,7 +302,9 @@ export class SpaceScene {
 		const position = this.galaxy?.notePosition(note, this.galaxyTime);
 		if (!position) return;
 		this.focused = note;
-		const distance = note === this.homeNote ? FLY_DISTANCE.center : FLY_DISTANCE.star;
+		const distance = note === this.homeNote ? FLY_DISTANCE.center
+			: note === this.shown?.layout.project?.core ? FLY_DISTANCE.project
+			: FLY_DISTANCE.star;
 		this.rig.flyTo(position, distance, seconds);
 	}
 
@@ -310,7 +327,7 @@ export class SpaceScene {
 		this.stopTour();
 		this.focused = null;
 		this.view = view;
-		this.rig.lookFrom(cameraFor(view, this.galaxyRadius, this.camera.aspect));
+		this.rig.lookFrom(cameraFor(view, this.galaxyRadius, this.camera.aspect, this.reach));
 	}
 
 	/**
@@ -495,8 +512,10 @@ export class SpaceScene {
 			this.hoverLabel.toggle(named !== null);
 		}
 		if (star && named !== null) {
+			// Next to the project's core, not on top of it.
+			const aside = named === this.shown?.layout.project?.core ? star.radius : 0;
 			this.hoverLabel.setCssProps({
-				'--galaxy-viewer-hover-x': `${(star.x + HOVER_LABEL_OFFSET.x).toFixed(1)}px`,
+				'--galaxy-viewer-hover-x': `${(star.x + HOVER_LABEL_OFFSET.x + aside).toFixed(1)}px`,
 				'--galaxy-viewer-hover-y': `${(star.y + HOVER_LABEL_OFFSET.y).toFixed(1)}px`,
 			});
 		}
@@ -532,7 +551,7 @@ export class SpaceScene {
 			if (!this.placed && this.galaxy) {
 				// The first time there is something to see: start where the whole galaxy fits.
 				this.placed = true;
-				this.rig.jumpTo(cameraFor('tilted', this.galaxyRadius, this.camera.aspect));
+				this.rig.jumpTo(cameraFor('tilted', this.galaxyRadius, this.camera.aspect, this.reach));
 			}
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}

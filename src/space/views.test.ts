@@ -23,6 +23,17 @@ test('top-down looks from above, far enough to see the whole galaxy', () => {
 	}
 });
 
+test('what goes round outside the galaxy always fits: from above, and all the way to the side', () => {
+	for (const aspect of [2.2, 1.6, 1]) {
+		const halfHeight = Math.tan((25 * Math.PI) / 180);
+		const top = cameraFor('top-down', 270, aspect, 340);
+		assert.ok(340 / top.radius < halfHeight * Math.min(0.88, aspect), `top-down does not fit at ${aspect}`);
+		const { radius } = cameraFor('tilted', 270, aspect, 340);
+		assert.ok(340 / Math.sqrt(radius ** 2 - 340 ** 2) < halfHeight * aspect, `tilted does not fit at ${aspect}`);
+		assert.ok(radius >= cameraFor('tilted', 270, aspect).radius);
+	}
+});
+
 test('side looks almost along the disc', () => {
 	const { polar } = cameraFor('side', 150, 1.6);
 	assert.ok(polar > 1.4 && polar < Math.PI / 2);

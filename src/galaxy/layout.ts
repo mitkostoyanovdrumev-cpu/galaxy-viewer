@@ -6,6 +6,7 @@
  */
 import type { Galaxy } from '../galaxy-model';
 import { groupsOf, type Grouping } from './grouping';
+import { layoutProject, type ProjectLayout } from './project-layout';
 import { seededRandom } from '../space/starfield';
 
 export const LAYOUT = {
@@ -62,7 +63,12 @@ export interface StarPlacement {
 	/** Size (in galaxy units) and brightness (0 to 1): both grow with links. */
 	size: number;
 	brightness: number;
+	/** What it goes round, if that isn't the center of the galaxy: `radius` and the rest then start from there. */
+	around?: OrbitingPlace;
 }
+
+/** A place on an orbit: all that's needed to work out where something is. */
+export type OrbitingPlace = Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>;
 
 /** A group's orbit. */
 export interface OrbitPlacement {
@@ -87,18 +93,23 @@ export interface GalaxyLayout {
 	radius: number;
 	/** How much the galaxy was shrunk to fit: 1 is not at all. */
 	scale: number;
+	/** The project's own small system, just outside the galaxy, or null if there is none. */
+	project: ProjectLayout | null;
+	/** How far everything reaches, the project's system included. */
+	reach: number;
 }
 
 /** The center note: Home.md in the vault's main folder, or else the note with the most links. */
 export function pickHome(galaxy: Galaxy): number | null {
 	const home = galaxy.notes.findIndex(
-		(note) => note.orbit === null && note.name.toLowerCase() === 'home',
+		(note) => !note.project && note.orbit === null && note.name.toLowerCase() === 'home',
 	);
 	if (home !== -1) return home;
 
 	const links = countLinks(galaxy);
 	let best: number | null = null;
 	galaxy.notes.forEach((note, i) => {
+		if (note.project) return;
 		if (best === null) {
 			best = i;
 			return;
@@ -119,9 +130,9 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 
 	// The notes of each folder (or tag), leaving out the center note.
 	const members = new Map<string, number[]>();
-	galaxy.notes.forEach((_, i) => {
+	galaxy.notes.forEach((note, i) => {
 		const group = groups[i]!;
-		if (i === home || group === null) return;
+		if (i === home || group === null || note.project) return;
 		const list = members.get(group) ?? [];
 		list.push(i);
 		members.set(group, list);
@@ -135,7 +146,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 	// Orbit distances: the inner half, then the dust belt, then the outer half.
 	const innerCount = folders.length <= 1 ? folders.length : Math.ceil(folders.length / 2);
 	// Each folder gets a band around its orbit line, wide enough for its stars.
-	const starScale = starScaleFor(galaxy.notes.length);
+	const starScale = starScaleFor(galaxy.notes.filter((note) => !note.project).length);
 	const room = LAYOUT.starRoom * starScale;
 	const radii: number[] = [];
 	const spreads: number[] = [];
@@ -159,7 +170,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 	});
 
 	// Without grouping, the stars fill a disc instead, with the belt around it.
-	const loose = grouping === 'none' ? galaxy.notes.map((_, i) => i).filter((i) => i !== home) : [];
+	const loose = grouping === 'none' ? galaxy.notes.map((_, i) => i).filter((i) => i !== home && !galaxy.notes[i]!.project) : [];
 	const discRadius = (share: number) =>
 		Math.sqrt(LAYOUT.firstOrbit ** 2 + (share * loose.length * LAYOUT.starArea * starScale ** 2) / Math.PI);
 	if (loose.length > 0) {
@@ -183,7 +194,7 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 		notes: members.get(name)!.length,
 	}));
 
-	const mostLinks = Math.max(1, ...links);
+	const mostLinks = galaxy.notes.reduce((most, note, i) => (note.project ? most : Math.max(most, links[i]!)), 1);
 	const makeStar = (note: number, orbit: number, radius: number, angle: number, random: () => number): StarPlacement => {
 		const share = Math.sqrt(links[note]! / mostLinks);
 		return {
@@ -225,11 +236,14 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 
 	// Grouped by folder, the notes in the vault's main folder sit close to the center.
 	galaxy.notes.forEach((note, i) => {
-		if (grouping === 'none' || i === home || groups[i] !== null) return;
+		if (grouping === 'none' || i === home || groups[i] !== null || note.project) return;
 		const random = seededRandom(hash(note.path));
 		const radius = LAYOUT.coreRadius * (0.85 + 0.15 * random()) * shrink;
 		stars.push(makeStar(i, -1, radius, random() * 2 * Math.PI, random));
 	});
+
+	const project = layoutProject(galaxy, links, rawEdge * shrink);
+	if (project) stars.push(...project.stars);
 
 	return {
 		home,
@@ -238,16 +252,19 @@ export function layoutGalaxy(galaxy: Galaxy, grouping: Grouping = 'folders'): Ga
 		belt: { inner: belt.inner * shrink, outer: belt.outer * shrink },
 		radius: rawEdge * shrink,
 		scale: shrink,
+		project: project?.layout ?? null,
+		reach: project?.reach ?? rawEdge * shrink,
 	};
 }
 
 /** Where a star is at a given time (in seconds), as [x, y, z] with y pointing up. */
 export function starPosition(
-	star: Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>,
+	star: OrbitingPlace & { around?: OrbitingPlace },
 	seconds: number,
 ): [number, number, number] {
+	const [x, y, z] = star.around ? starPosition(star.around, seconds) : [0, 0, 0];
 	const angle = star.angle + star.speed * seconds;
-	return [star.radius * Math.cos(angle), star.height, star.radius * Math.sin(angle)];
+	return [x + star.radius * Math.cos(angle), y + star.height, z + star.radius * Math.sin(angle)];
 }
 
 /** How fast something this far from the center goes round, in radians per second. */

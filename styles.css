@@ -161,6 +161,40 @@
 	color: var(--text-faint);
 }
 
+/* For a file of the project: the files it uses, and the ones that use it, to click on. */
+.galaxy-viewer-parts-label {
+	margin: 18px 0 8px;
+	font-family: var(--font-monospace);
+	font-size: 10px;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: rgba(255, 255, 255, 0.42);
+}
+
+.galaxy-viewer-parts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-part {
+	height: auto;
+	padding: 4px 9px;
+	border: 1px solid rgba(120, 190, 255, 0.28);
+	border-radius: 6px;
+	background: rgba(92, 176, 255, 0.09);
+	box-shadow: none;
+	font-family: var(--font-monospace);
+	font-size: 11px;
+	color: rgba(205, 230, 255, 0.92);
+	cursor: pointer;
+}
+
+.galaxy-viewer-panel button.galaxy-viewer-part:hover {
+	background: rgba(92, 176, 255, 0.22);
+	color: #fff;
+}
+
 .galaxy-viewer-panel-footer {
 	padding: 12px 20px 16px;
 	border-top: 1px solid rgba(255, 255, 255, 0.08);

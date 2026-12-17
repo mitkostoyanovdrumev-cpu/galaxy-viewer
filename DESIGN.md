@@ -22,7 +22,8 @@ My vault starts small (about 100 notes in 6 folders) and will grow over time. Wo
 - **Dust belt:** one dense band of thousands of tiny particles between the inner and outer orbits, like an asteroid belt. It's brighter on the side nearer the camera.
 - **Links:** hair-thin, very faint lines. They light up when you hover a note.
 - **Sparks:** tiny bright dots with a thin fading tail travel from star to star along the links, on gentle curves.
-- **Colour:** white and greys, so the black hole's white, yellow, orange and deep red stand out. Links and sparks turn orange near it, and the sky has only a hint of colour.
+- **The project (Jarvis):** my biggest project isn't a note but a folder on this PC, so it gets its own small system just outside the rings: a soft blue glowing core with a thin ring that ripples like a voice, its main files on an inner ring and its tools on an outer one. The whole system slowly circles the black hole. When I save, add or delete a file there, the galaxy follows by itself and that star lights up.
+- **Colour:** white and greys, so the black hole's white, yellow, orange and deep red stand out. Links and sparks turn orange near it, the project's system is blue, and the sky has only a hint of colour.
 - **Motion:** everything orbits slowly, with inner orbits a bit faster than outer ones. Camera moves are smooth and eased. An occasional comet streak is a nice extra.
 
 ## Screen layout
@@ -41,6 +42,11 @@ My vault starts small (about 100 notes in 6 folders) and will grow over time. Wo
 | How many links a note has | Star size and brightness |
 | Notes in the vault's main folder | Stars close to the center |
 | When a note was created | The order notes appear in the time-lapse |
+| The project folder from the settings (for me `C:\Jarvis`) | The blue core of its own small system |
+| A code file, start file or description in it | A blue star on one of its rings |
+| A file that uses another one | A thin blue line |
+
+The plugin only reads the project folder. It opens nothing but code and descriptions, so keys, logins, logs and saved data stay out.
 
 ## Controls
 Keys only work while the galaxy tab is active, and not while you're typing in the search box.

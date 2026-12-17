@@ -19,7 +19,8 @@ export function nextGrouping(grouping: Grouping): Grouping {
 /** Each note's group (the orbit it belongs on), or null for notes without one. */
 export function groupsOf(galaxy: Galaxy, grouping: Grouping): (string | null)[] {
 	if (grouping === 'none') return galaxy.notes.map(() => null);
-	if (grouping === 'folders') return galaxy.notes.map((note) => note.orbit);
+	// The project's files have their own rings instead.
+	if (grouping === 'folders') return galaxy.notes.map((note) => (note.project ? null : note.orbit));
 
 	// A star can only be in one place, so each note goes by its first tag. A tag
 	// that every tagged note has says nothing, so any other tag goes before it.
@@ -29,7 +30,7 @@ export function groupsOf(galaxy: Galaxy, grouping: Grouping): (string | null)[] 
 		if (tags.length > 0) tagged++;
 		for (const tag of tags) uses.set(tag, (uses.get(tag) ?? 0) + 1);
 	}
-	return galaxy.notes.map(
-		({ tags }) => tags.find((tag) => uses.get(tag)! < tagged) ?? tags[0] ?? UNTAGGED,
+	return galaxy.notes.map(({ tags, project }) =>
+		project ? null : tags.find((tag) => uses.get(tag)! < tagged) ?? tags[0] ?? UNTAGGED,
 	);
 }

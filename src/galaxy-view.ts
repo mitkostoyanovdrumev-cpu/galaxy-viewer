@@ -1,3 +1,4 @@
+import { shell } from 'electron';
 import { debounce, ItemView, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
 import { totalsText, type Galaxy } from './galaxy-model';
 import { carryOver, RenameLog, sameGalaxy } from './galaxy/changes';
@@ -7,6 +8,10 @@ import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
 import { appearanceOrder, timelapseSeconds, tourRoute } from './galaxy/modes';
 import { Hud } from './hud';
 import { NotePanel } from './note-panel';
+import { addProject, galaxyPath } from './project/in-galaxy';
+import { partInfo } from './project/part-info';
+import type { Project } from './project/project';
+import { ProjectFolder } from './project/project-folder';
 import { readGalaxy } from './read-vault';
 import { findMatches } from './search';
 import { SearchBox } from './search-box';
@@ -19,6 +24,9 @@ export const VIEW_TYPE_GALAXY = 'galaxy-viewer';
 
 /** How long the vault has to be quiet before the galaxy follows a change, in ms. */
 const SETTLE_MS = 350;
+
+/** How long the galaxy waits for the project folder before it opens without it, in ms. */
+const PROJECT_PATIENCE_MS = 1000;
 
 const GROUPING_CAPTIONS: Record<Grouping, string> = {
 	folders: 'Grouped by folder',
@@ -59,6 +67,9 @@ export class GalaxyView extends ItemView {
 	private readonly followNote = debounce(() => this.refreshPanel(), SETTLE_MS, true);
 	/** The center note, as its position in `galaxy.notes`. */
 	private home: number | null = null;
+	/** The project folder that is being followed, if any, and what's in it. */
+	private folder: ProjectFolder | null = null;
+	private project: Project | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -72,6 +83,7 @@ export class GalaxyView extends ItemView {
 		this.settings = settings;
 		this.space?.applySettings(settings);
 		this.runSearch(); // lights up its matches again if the galaxy was redrawn
+		if (this.space && this.wantedFolder() !== (this.folder?.folder ?? '')) void this.followProject().then(() => this.showVault());
 	}
 
 	getViewType(): string {
@@ -100,7 +112,6 @@ export class GalaxyView extends ItemView {
 			onEnter: () => this.flyToFirstMatch(),
 		});
 		this.hud = new Hud(this.contentEl);
-		this.showVault();
 
 		// Keys that only work while this tab is active.
 		this.scope = new Scope(this.app.scope);
@@ -139,12 +150,17 @@ export class GalaxyView extends ItemView {
 				if (file === this.panel?.openFile) this.followNote();
 			}),
 		);
+
+		await this.followProject();
+		this.showVault();
 	}
 
 	/** Called when the tab closes: stops drawing and frees everything onOpen made. */
 	async onClose(): Promise<void> {
 		this.followVault.cancel();
 		this.followNote.cancel();
+		this.folder?.stop();
+		this.folder = null;
 		this.space?.dispose();
 		this.space = null;
 		this.panel?.dispose();
@@ -166,9 +182,38 @@ export class GalaxyView extends ItemView {
 		});
 	}
 
-	/** Reads the vault and shows it, unless nothing has changed since last time. */
+	/** The project folder to show, or '' for none. */
+	private wantedFolder(): string {
+		return this.settings.showProject ? this.settings.projectFolder : '';
+	}
+
+	/** Starts following the project folder from the settings, and waits until it has been read (but not for long). */
+	private async followProject(): Promise<void> {
+		this.folder?.stop();
+		this.folder = null;
+		this.project = null;
+		const path = this.wantedFolder();
+		if (path === '') return;
+		const folder = new ProjectFolder(path, (project, changed) => this.showProject(project, changed));
+		this.folder = folder;
+		await Promise.race([folder.start(), new Promise((resolve) => window.setTimeout(resolve, PROJECT_PATIENCE_MS))]);
+	}
+
+	/** Something in the project folder is different: shows it, and lights up the files that changed. */
+	private showProject(project: Project | null, changed: readonly string[]): void {
+		this.project = project;
+		this.showVault();
+		const paths = new Set(changed.map(galaxyPath));
+		const notes = this.galaxy?.notes ?? [];
+		this.space?.pulse(new Set(notes.flatMap((note, i) => (paths.has(note.path) ? [i] : []))));
+		this.refreshPanel();
+	}
+
+	/** Reads the vault and shows it, with the project, unless nothing has changed since last time. */
 	private showVault(): void {
-		const galaxy = readGalaxy(this.app);
+		if (!this.space) return; // the tab was closed while the project was being read
+		const vault = readGalaxy(this.app);
+		const galaxy = addProject(vault, this.project);
 		const before = this.galaxy;
 		if (before && sameGalaxy(before, galaxy)) return;
 		const paths = (shown: Galaxy) => shown.notes.map((note) => note.path);
@@ -176,13 +221,15 @@ export class GalaxyView extends ItemView {
 		this.renames.clear();
 		this.galaxy = galaxy;
 		this.pairs = linkPairs(galaxy.links);
-		this.totalsEl?.setText(totalsText(galaxy));
+		this.totalsEl?.setText(totalsText(vault));
 		this.arrange(origins, true);
 		this.refreshPanel();
 	}
 
 	/** Shows the open note again after something changed, or closes the panel if the note is gone. */
 	private refreshPanel(): void {
+		const part = this.panel?.openPart;
+		if (part !== undefined && !this.showPart(part)) this.panel?.hide();
 		const file = this.panel?.openFile;
 		if (!file) return;
 		if (this.app.vault.getFileByPath(file.path)) this.showFile(file);
@@ -321,6 +368,11 @@ export class GalaxyView extends ItemView {
 	/** Shows a note in the panel, by its position in `galaxy.notes`. */
 	private showNote(index: number): void {
 		const note = this.galaxy?.notes[index];
+		if (note?.project) {
+			const part = this.project?.parts.find(({ path }) => galaxyPath(path) === note.path);
+			this.showPart(part?.path ?? null);
+			return;
+		}
 		const file = note && this.app.vault.getFileByPath(note.path);
 		if (!note || !file || !this.panel) return;
 		void this.panel.show({
@@ -328,6 +380,19 @@ export class GalaxyView extends ItemView {
 			folder: note.orbit,
 			links: linkedNotes(this.pairs, index).size,
 		});
+	}
+
+	/** Shows a file of the project in the panel, or the project itself (null). Returns false if it isn't there. */
+	private showPart(path: string | null): boolean {
+		const { folder, project } = this;
+		const info = project && partInfo(project, path);
+		if (!info || !folder || !this.panel) return false;
+		this.panel.showPart(path, info, {
+			onPick: (picked) => this.showPart(picked),
+			// Not opened: a click on a start file would start the program.
+			onReveal: () => shell.showItemInFolder(folder.pathOf(path)),
+		});
+		return true;
 	}
 
 	/** Shows a note in the panel, by its file (used when a link in the panel is clicked). */

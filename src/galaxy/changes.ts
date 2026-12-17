@@ -14,7 +14,8 @@ export function sameGalaxy(a: Galaxy, b: Galaxy): boolean {
 
 /** Everything the galaxy shows as lines of text, always in the same order. */
 function describe(galaxy: Galaxy): string[] {
-	const notes = galaxy.notes.map((note) => JSON.stringify([note.path, note.created, ...note.tags]));
+	// Some programs save a file by making a new one, so a project file's date says nothing.
+	const notes = galaxy.notes.map((note) => JSON.stringify([note.path, note.project ? 0 : note.created, ...note.tags]));
 	const links = galaxy.links.map(({ from, to }) =>
 		JSON.stringify([galaxy.notes[from]!.path, galaxy.notes[to]!.path]),
 	);

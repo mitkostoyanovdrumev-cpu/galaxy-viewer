@@ -19,6 +19,7 @@ import {
 import { arcPoint, SPARKS, type Spark } from '../galaxy/sparks';
 import { bothSides, sideUniform, SIDES } from './both-sides';
 import type { Point } from './camera-rig';
+import { PROJECT_BLUE } from './project-system';
 
 /** How many short lines make up a tail. */
 const TAIL_PIECES = 28;
@@ -42,17 +43,20 @@ export class SparkTrails {
 		const tails = new BufferGeometry();
 		addAttribute(tails, 'position', most * TAIL_PIECES * 2, 3);
 		addAttribute(tails, 'aStrength', most * TAIL_PIECES * 2, 1);
+		addAttribute(tails, 'aTint', most * TAIL_PIECES * 2, 1);
 		this.tails = new LineSegments(
 			tails,
 			new ShaderMaterial({
 				uniforms: { uGalaxyBrightness: brightness, uCameraPosition: cameraPosition, ...sideUniform() },
 				vertexShader: /* glsl */ `
 					attribute float aStrength;
+					attribute float aTint;
 					varying vec4 vLight;
 					varying vec3 vPlace;
 					void main() {
 						vPlace = position;
 						vLight = vec4(mix(vec3(1.0, 0.6, 0.3), vec3(1.0), smoothstep(${WARM.within}.0, ${WARM.until}.0, length(position))), aStrength);
+						vLight.rgb = mix(vLight.rgb, ${PROJECT_BLUE}, aTint);
 						gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 					}
 				`,
@@ -77,6 +81,7 @@ export class SparkTrails {
 		addAttribute(dots, 'position', most, 3);
 		addAttribute(dots, 'aStrength', most, 1);
 		addAttribute(dots, 'aSize', most, 1);
+		addAttribute(dots, 'aTint', most, 1);
 		this.dots = new Points(
 			dots,
 			new ShaderMaterial({
@@ -90,6 +95,7 @@ export class SparkTrails {
 				vertexShader: /* glsl */ `
 					attribute float aStrength;
 					attribute float aSize;
+					attribute float aTint;
 					uniform float uScale;
 					uniform float uMinPixels;
 					uniform vec3 uCameraPosition;
@@ -97,6 +103,7 @@ export class SparkTrails {
 					${SIDES}
 					void main() {
 						vLight = vec4(mix(vec3(1.0, 0.66, 0.36), vec3(1.0), smoothstep(${WARM.within}.0, ${WARM.until}.0, length(position))), aStrength);
+						vLight.rgb = mix(vLight.rgb, vec3(0.6, 0.84, 1.0), aTint);
 						vec4 view = modelViewMatrix * vec4(position, 1.0);
 						gl_Position = projectionMatrix * view;
 						gl_PointSize = max(${DOT.size} * uScale / -view.z, uMinPixels) * aSize;
@@ -128,12 +135,14 @@ export class SparkTrails {
 	 * Puts the sparks where they are now.
 	 * @param placeOf where a note is right now, or null if it isn't there.
 	 * @param lit whether something is pointed out, and whether it's one of this spark's two notes.
+	 * @param blue whether a spark belongs to the project.
 	 * @param scale screen pixels per galaxy unit, one unit away from the camera.
 	 */
 	update(
 		sparks: readonly Spark[],
 		placeOf: (note: number) => Point | null,
 		lit: (spark: Spark) => boolean,
+		blue: (spark: Spark) => boolean,
 		scale: number,
 		pixelRatio: number,
 	): void {
@@ -142,6 +151,8 @@ export class SparkTrails {
 		const dotPlaces = attribute(this.dots, 'position');
 		const dotStrengths = attribute(this.dots, 'aStrength');
 		const dotSizes = attribute(this.dots, 'aSize');
+		const tailTints = attribute(this.tails, 'aTint');
+		const dotTints = attribute(this.dots, 'aTint');
 		let shown = 0;
 
 		for (const spark of sparks) {
@@ -149,6 +160,7 @@ export class SparkTrails {
 			const to = placeOf(spark.to);
 			if (!from || !to) continue;
 			const strength = lit(spark) ? STRENGTH.normal : STRENGTH.dimmed;
+			const tint = blue(spark) ? 1 : 0;
 			const head = Math.min(1, spark.progress);
 			const end = Math.max(0, spark.progress - SPARKS.tail);
 
@@ -161,6 +173,8 @@ export class SparkTrails {
 				tailPlaces.setXYZ(at + 1, ...after);
 				tailStrengths.setX(at, strength * 0.7 * (i / TAIL_PIECES) ** 1.6);
 				tailStrengths.setX(at + 1, strength * 0.7 * ((i + 1) / TAIL_PIECES) ** 1.6);
+				tailTints.setX(at, tint);
+				tailTints.setX(at + 1, tint);
 				before = after;
 			}
 
@@ -168,12 +182,14 @@ export class SparkTrails {
 			const arrived = Math.max(0, spark.progress - 1) / SPARKS.tail;
 			const leaving = Math.min(1, spark.progress / 0.08);
 			dotPlaces.setXYZ(shown, ...before);
+			dotTints.setX(shown, tint);
 			dotSizes.setX(shown, 1 + 1.6 * Math.sin(Math.PI * Math.min(1, arrived * 1.4)));
 			dotStrengths.setX(shown, strength * 1.3 * leaving * (1 - arrived) ** 2);
 			shown++;
 		}
 
-		for (const changed of [tailPlaces, tailStrengths, dotPlaces, dotStrengths, dotSizes]) changed.needsUpdate = true;
+		const changed = [tailPlaces, tailStrengths, tailTints, dotPlaces, dotStrengths, dotSizes, dotTints];
+		for (const values of changed) values.needsUpdate = true;
 		this.tails.geometry.setDrawRange(0, shown * TAIL_PIECES * 2);
 		this.dots.geometry.setDrawRange(0, shown);
 		this.dots.material.uniforms.uScale!.value = scale;

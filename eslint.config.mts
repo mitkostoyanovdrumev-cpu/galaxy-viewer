@@ -35,6 +35,8 @@ export default defineConfig(
 		rules: {
 			// node:test's test() returns a promise that the test runner waits for itself.
 			'@typescript-eslint/no-floating-promises': 'off',
+			// Tests run in Node, where there is no window unless a test makes one.
+			'obsidianmd/no-global-this': 'off',
 		},
 	},
 );

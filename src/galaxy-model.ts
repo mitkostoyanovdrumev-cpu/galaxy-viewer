@@ -22,7 +22,7 @@ export interface NoteFile {
  */
 export type LinkIndex = Record<string, Record<string, number>>;
 
-/** A note: a star in the galaxy. */
+/** A note: a star in the galaxy. The files of the project folder are stars too (see project/in-galaxy.ts). */
 export interface GalaxyNote {
 	/** Path inside the vault, e.g. "Projects/Plan.md". */
 	path: string;
@@ -34,6 +34,8 @@ export interface GalaxyNote {
 	tags: string[];
 	/** When it was created, in ms since 1970. */
 	created: number;
+	/** True for the project folder and its files, which aren't in the vault. */
+	project?: boolean;
 }
 
 /** A link from one note to another, as positions in {@link Galaxy.notes}. */
@@ -49,6 +51,8 @@ export interface Galaxy {
 	orbits: string[];
 	/** Every link from one note to another, each once. */
 	links: GalaxyLink[];
+	/** The project itself, as its position in `notes`, if it's in this galaxy. */
+	core?: number;
 }
 
 /** Builds the galaxy from the vault's notes and Obsidian's link index. */

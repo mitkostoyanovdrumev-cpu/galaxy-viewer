@@ -33,7 +33,7 @@ export const LIMITS = {
 	minRadius: 15,
 	/** The black hole in the center is bright and needs more room. */
 	minRadiusAtCenter: 212,
-	maxRadius: 780,
+	maxRadius: 950,
 	/** Stops just short of straight above and straight below, so the camera never flips. */
 	minPolar: 0.05,
 	maxPolar: Math.PI - 0.05,

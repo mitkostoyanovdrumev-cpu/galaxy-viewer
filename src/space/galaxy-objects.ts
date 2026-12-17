@@ -29,6 +29,7 @@ import { BEHIND_HOLE, BlackHole } from './black-hole';
 import { bothSides, sideUniform, SIDES } from './both-sides';
 import type { Point } from './camera-rig';
 import type { ScreenPoint } from './picking';
+import { PROJECT_BLUE, ProjectSystem } from './project-system';
 import { SparkTrails } from './spark-trails';
 
 /** How faint the orbit lines are (0 is invisible, 1 is white). */
@@ -46,8 +47,14 @@ const REGROUP_SECONDS = 1.8;
 /** More than any vault has notes: every star has appeared. */
 const ALL_SHOWN = 1e9;
 
-/** A place on an orbit: all the shader needs to work out where something is. */
-export type Place = Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed'>;
+/** How quickly the light of a star that has just changed dies away, per second. */
+const PULSE_FADE = 0.7;
+
+/** Before any pulse: long enough ago to be dark. */
+const NO_PULSE = -1e4;
+
+/** A place on an orbit, round the center or round something else: all the shader needs to work out where something is. */
+export type Place = Pick<StarPlacement, 'radius' | 'angle' | 'height' | 'speed' | 'around'>;
 
 /** The very middle, where new notes fly out from. */
 export const MIDDLE: Place = { radius: 0, angle: 0, height: 0, speed: 0 };
@@ -62,8 +69,11 @@ const ORBITING = /* glsl */ `
 	attribute float aAngle;
 	attribute float aHeight;
 	attribute float aSpeed;
+	attribute vec4 aAround;     // the same four for what it goes round, or zeros for the center of the galaxy
 	attribute vec4 aFrom;       // the same four for the orbit it comes from
 	attribute float aOrder;     // its turn in the time-lapse
+	attribute float aPulse;     // when it last changed, by the clock
+	uniform float uClock;       // seconds since the galaxy opened; it never stands still
 	uniform float uTime;
 	uniform float uMove;        // 0: still on its old orbit, 1: arrived on its new one
 	uniform float uShown;       // how many notes have appeared in the time-lapse
@@ -73,7 +83,8 @@ const ORBITING = /* glsl */ `
 		return vec3(radius * cos(now), height, radius * sin(now));
 	}
 	vec3 currentPlace() {
-		return mix(onOrbit(aFrom.x, aFrom.y, aFrom.z, aFrom.w), onOrbit(aRadius, aAngle, aHeight, aSpeed), uMove);
+		vec3 around = onOrbit(aAround.x, aAround.y, aAround.z, aAround.w);
+		return mix(onOrbit(aFrom.x, aFrom.y, aFrom.z, aFrom.w), around + onOrbit(aRadius, aAngle, aHeight, aSpeed), uMove);
 	}
 	// 0 before its turn, fading in to 1.
 	float appeared() {
@@ -82,6 +93,10 @@ const ORBITING = /* glsl */ `
 	// 1 at the moment it appears, dying away over the next few notes.
 	float flash() {
 		return exp(-max(uShown - aOrder, 0.0) * 0.4);
+	}
+	// 1 at the moment it changes, dying away over the next seconds.
+	float pulse() {
+		return exp(-max(uClock - aPulse, 0.0) * ${PULSE_FADE});
 	}
 `;
 
@@ -93,6 +108,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	${ORBITING}
 	attribute float aSize;
 	attribute float aBrightness;
+	attribute float aTint;      // 0 is white, 1 is the project's blue
 	attribute float aHighlight; // 0: dimmed, 1: lit, 2: lit and bigger (only matters while highlighting)
 	uniform float uHovering;    // 1 while highlighting: a star is hovered, or a search is on
 	uniform float uFade;        // 0 to 1: fades in the dust of a new galaxy
@@ -104,15 +120,17 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	uniform float uNearBoost;  // 0: same brightness all round; 1: much brighter on the camera's side
 	uniform float uGalaxyRadius;
 	varying float vBrightness;
+	varying float vTint;
 	${BEHIND_HOLE}
 	${SIDES}
 
 	void main() {
+		vTint = aTint;
 		vec3 position = currentPlace();
 		vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
 		gl_Position = projectionMatrix * viewPosition;
 		// The hovered star, or the first match of a search, grows a little.
-		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering + flash();
+		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering + flash() + 1.6 * pulse();
 		gl_PointSize = max(aSize * grow * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
 		if (isOnOtherSide(position)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // off the screen
 
@@ -124,12 +142,14 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		// While highlighting, the lit stars stay bright and the rest dim.
 		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
 		vBrightness *= uGalaxyBrightness * uFade * appeared() * (1.0 + flash()) * seenPastHole(position);
+		vBrightness += 1.6 * pulse() * uGalaxyBrightness * seenPastHole(position);
 	}
 `;
 
 /** Places each end of a link line on its star's orbit for the current time. */
 const LINK_VERTEX = /* glsl */ `
 	${ORBITING}
+	attribute float aTint;
 	attribute float aHighlight; // 1 if the line belongs to the hovered star
 	uniform float uGalaxyBrightness;
 	uniform float uHovering;
@@ -138,13 +158,15 @@ const LINK_VERTEX = /* glsl */ `
 	uniform float uDimmed;
 	varying float vOpacity;
 	varying float vLit;
+	varying float vTint;
 	varying vec3 vPlace;
 	void main() {
+		vTint = aTint;
 		vLit = uHovering * aHighlight;
 		vPlace = currentPlace();
 		gl_Position = projectionMatrix * modelViewMatrix * vec4(vPlace, 1.0);
 		vOpacity = uHovering > 0.5 ? (aHighlight > 0.5 ? uLit : uDimmed) : uNormal;
-		vOpacity = (vOpacity + 0.5 * uLit * flash()) * appeared() * uGalaxyBrightness;
+		vOpacity = (vOpacity + 0.5 * uLit * (flash() + pulse())) * appeared() * uGalaxyBrightness;
 	}
 `;
 
@@ -153,6 +175,7 @@ const LINK_FRAGMENT = /* glsl */ `
 	uniform float uDiscRadius;    // 0 if there is no hole
 	varying float vOpacity;
 	varying float vLit;
+	varying float vTint;
 	varying vec3 vPlace;
 	${BEHIND_HOLE}
 	${SIDES}
@@ -165,6 +188,7 @@ const LINK_FRAGMENT = /* glsl */ `
 			? smoothstep(uDiscRadius * mix(0.9, 0.25, vLit), uDiscRadius * mix(1.35, 0.55, vLit), out_)
 			: 1.0;
 		vec3 colour = mix(vec3(1.0, 0.62, 0.34), vec3(1.0), smoothstep(110.0, 230.0, out_));
+		colour = mix(colour, ${PROJECT_BLUE}, vTint);
 		gl_FragColor = vec4(colour, vOpacity * reaches * seenPastHole(vPlace));
 	}
 `;
@@ -216,6 +240,8 @@ export interface GalaxyOptions {
 	from: (Place | undefined)[] | null;
 	/** Whether the orbit lines and the dust fade in, because they are not where they were. */
 	fadeIn: boolean;
+	/** Where the clock of the galaxy shown before had got to, so nothing jumps. */
+	clock: number;
 }
 
 export class GalaxyObjects {
@@ -257,6 +283,14 @@ export class GalaxyObjects {
 	/** The highlight flags of the stars and of the link lines' ends, changed when hovering. */
 	private readonly starHighlight: BufferAttribute;
 	private readonly linkHighlight: BufferAttribute;
+	/** When each star and each end of a link line last changed, by the clock. */
+	private readonly starPulse: BufferAttribute;
+	private readonly linkPulse: BufferAttribute;
+	private clock: number;
+	private lastPulse = NO_PULSE;
+	/** The project's core and rings, if there is a project, and whether something else is pointed out. */
+	private readonly project: ProjectSystem | null;
+	private projectDimmed = false;
 	private readonly disposables: { dispose(): void }[] = [this.orbitMaterial];
 	private readonly scratch = new Vector3();
 
@@ -265,20 +299,24 @@ export class GalaxyObjects {
 	private readonly starScale: number;
 
 	constructor(
-		galaxy: Galaxy,
+		private readonly galaxy: Galaxy,
 		layout: GalaxyLayout,
 		private readonly options: GalaxyOptions,
 	) {
 		this.layout = layout;
 		this.from = options.from;
 		this.moved = options.from ? 0 : 1;
+		this.clock = options.clock;
 		this.order = appearanceOrder(galaxy.notes);
 		this.pairs = linkPairs(galaxy.links);
-		this.faintness = linkFaintness(this.pairs.length);
-		this.starScale = starScaleFor(galaxy.notes.length);
+		// The project has its own corner, so it doesn't make the vault's part any more crowded.
+		const ofVault = (note: number) => !galaxy.notes[note]!.project;
+		this.faintness = linkFaintness(this.pairs.filter(([a]) => ofVault(a)).length);
+		this.starScale = starScaleFor(galaxy.notes.filter((_, i) => ofVault(i)).length);
 		this.placements = galaxy.notes.map(() => undefined);
 		for (const star of layout.stars) this.placements[star.note] = star;
 		if (layout.home !== null) this.placements[layout.home] = CENTER;
+		if (layout.project) this.placements[layout.project.core] = { ...CENTER, around: layout.project.center };
 
 		this.hole = layout.home === null ? null : new BlackHole(layout.scale, options.quality, options.brightness);
 		if (this.hole) {
@@ -292,11 +330,19 @@ export class GalaxyObjects {
 		const links = this.createLinkLines();
 		this.linkMaterial = links.material;
 		this.linkHighlight = links.geometry.getAttribute('aHighlight') as BufferAttribute;
+		this.linkPulse = links.geometry.getAttribute('aPulse') as BufferAttribute;
 		this.group.add(...bothSides(links));
 
 		const stars = this.createStars(layout);
 		this.starHighlight = stars.geometry.getAttribute('aHighlight') as BufferAttribute;
+		this.starPulse = stars.geometry.getAttribute('aPulse') as BufferAttribute;
 		this.group.add(...bothSides(stars));
+
+		this.project = layout.project && new ProjectSystem(layout.project, options.brightness, this.cameraPosition, this.shadowRadius);
+		if (this.project) {
+			this.disposables.push(this.project);
+			this.group.add(...this.project.objects);
+		}
 
 		const limit = sparkLimit(this.pairs.length);
 		this.traffic = new SparkTraffic(this.pairs, limit);
@@ -327,15 +373,24 @@ export class GalaxyObjects {
 		this.linkMaterial.uniforms.uTime!.value = seconds;
 		const fade = this.options.fadeIn ? this.moved : 1;
 		for (const material of [...this.pointMaterials, this.linkMaterial]) {
+			material.uniforms.uClock!.value = this.clock;
 			material.uniforms.uMove!.value = this.moveShare();
 			if (material.userData.appears) material.uniforms.uShown!.value = this.shown;
 			if (material.userData.fadesIn) material.uniforms.uFade!.value = fade;
 		}
 		this.orbitMaterial.uniforms.uOpacity!.value = ORBIT_OPACITY * fade * this.options.brightness.value;
+		const core = this.layout.project?.core;
+		const middle = core === undefined ? null : this.placeNow(core, seconds);
+		if (core !== undefined && middle) {
+			const shown = Math.min(1, Math.max(0, this.shown - this.order[core]!));
+			const pulse = Math.exp(-Math.max(0, this.clock - this.lastPulse) * PULSE_FADE);
+			this.project?.update(middle, this.clock, shown, pulse, this.projectDimmed);
+		}
 		this.trails.update(
 			this.traffic.sparks,
 			(note) => this.placeNow(note, seconds),
 			({ from, to }) => (this.lit === null ? !this.searching : from === this.lit || to === this.lit),
+			({ from }) => this.galaxy.notes[from]!.project === true,
 			scale,
 			pixelRatio,
 		);
@@ -353,6 +408,7 @@ export class GalaxyObjects {
 	 * @param galaxySeconds the current galaxy time, to see how far apart stars are.
 	 */
 	advance(seconds: number, galaxySeconds: number): void {
+		this.clock += seconds;
 		this.moved = Math.min(1, this.moved + seconds / REGROUP_SECONDS);
 		this.traffic.update(seconds, (a, b) => {
 			const [from, to] = [this.placeNow(a, galaxySeconds), this.placeNow(b, galaxySeconds)];
@@ -371,12 +427,33 @@ export class GalaxyObjects {
 		this.shown = count ?? ALL_SHOWN;
 	}
 
+	/** Seconds since the galaxy opened. */
+	get seconds(): number {
+		return this.clock;
+	}
+
+	/** Lights up the stars of these notes for a moment, with their links, because they have just changed. */
+	pulse(notes: ReadonlySet<number>): void {
+		if (notes.size === 0) return;
+		this.layout.stars.forEach((star, i) => {
+			if (notes.has(star.note)) this.starPulse.setX(i, this.clock);
+		});
+		this.pairs.forEach(([a, b], i) => {
+			if (!notes.has(a) && !notes.has(b)) return;
+			this.linkPulse.setX(i * 2, this.clock);
+			this.linkPulse.setX(i * 2 + 1, this.clock);
+		});
+		this.starPulse.needsUpdate = true;
+		this.linkPulse.needsUpdate = true;
+		if ([...notes].some((note) => this.galaxy.notes[note]?.project)) this.lastPulse = this.clock;
+	}
+
 	/** Where every note is right now, for the next galaxy to glide from. */
 	currentPlaces(seconds: number): (Place | undefined)[] {
 		return this.placements.map((placement, note) => {
 			if (!placement) return undefined;
 			const [x, y, z] = this.positionOf(note, placement, seconds);
-			const { speed } = placement;
+			const { speed } = placement.around ?? placement;
 			return { radius: Math.hypot(x, z), angle: Math.atan2(z, x) - speed * seconds, height: y, speed };
 		});
 	}
@@ -409,10 +486,12 @@ export class GalaxyObjects {
 		this.lit = hovered;
 		this.searching = matches !== null;
 		this.traffic.only(hovered);
+		const lit = hovered === null ? new Set(matches) : linkedNotes(this.pairs, hovered);
+		const core = this.layout.project?.core;
+		this.projectDimmed = highlighting === 1 && core !== undefined && hovered !== core && !lit.has(core);
 		if (!highlighting) return;
 
 		const biggest = hovered ?? matches?.[0] ?? null;
-		const lit = hovered === null ? new Set(matches) : linkedNotes(this.pairs, hovered);
 		// A note with a great many links would otherwise light up as one white fan.
 		const fan = Math.min(1, (60 / Math.max(1, lit.size)) ** 0.6);
 		this.linkMaterial.uniforms.uLit!.value = LINK_OPACITY.lit * fan;
@@ -452,7 +531,10 @@ export class GalaxyObjects {
 			const hasAppeared = placement === CENTER || this.order[note]! < this.shown;
 			const distance = camera.position.distanceTo(this.scratch.set(x, y, z));
 			const onScreen = this.scratch.project(camera);
-			const size = placement === CENTER ? this.centerRadius : placement.size * 0.8;
+			const project = this.layout.project;
+			const size = placement === CENTER ? this.centerRadius
+				: note === project?.core ? project.coreRadius * 1.6
+				: placement.size * 0.8;
 			points.push({
 				id: note,
 				x: ((onScreen.x + 1) / 2) * width,
@@ -479,7 +561,10 @@ export class GalaxyObjects {
 		geometry.setAttribute('aAngle', new BufferAttribute(Float32Array.from(ends, (e) => e.angle), 1));
 		geometry.setAttribute('aHeight', new BufferAttribute(Float32Array.from(ends, (e) => e.height), 1));
 		geometry.setAttribute('aSpeed', new BufferAttribute(Float32Array.from(ends, (e) => e.speed), 1));
+		geometry.setAttribute('aAround', aroundAttribute(ends));
 		geometry.setAttribute('aFrom', this.fromAttribute(notes, ends));
+		geometry.setAttribute('aTint', this.tintAttribute(notes));
+		geometry.setAttribute('aPulse', new BufferAttribute(new Float32Array(ends.length).fill(NO_PULSE), 1));
 		// A line appears together with the newer of its two notes.
 		const order = this.pairs.flatMap(([a, b]) => {
 			const newer = Math.max(this.order[a]!, this.order[b]!);
@@ -489,6 +574,7 @@ export class GalaxyObjects {
 		geometry.setAttribute('aHighlight', new BufferAttribute(new Float32Array(ends.length), 1));
 		const material = new ShaderMaterial({
 			uniforms: {
+				uClock: { value: 0 },
 				uTime: { value: 0 },
 				uMove: { value: 1 },
 				uShown: { value: ALL_SHOWN },
@@ -515,10 +601,15 @@ export class GalaxyObjects {
 		return lines;
 	}
 
+	/** White for notes, blue for what belongs to the project. */
+	private tintAttribute(notes: readonly number[]): BufferAttribute {
+		return new BufferAttribute(Float32Array.from(notes, (note) => (this.galaxy.notes[note]!.project ? 1 : 0)), 1);
+	}
+
 	/** The orbits these notes glide from: their old ones, or their new ones if they don't glide. */
 	private fromAttribute(notes: readonly number[], places: readonly Place[]): BufferAttribute {
 		const values = places.flatMap((place, i) => {
-			const from = this.from?.[notes[i]!] ?? place;
+			const from = this.from?.[notes[i]!] ?? place.around ?? place;
 			return [from.radius, from.angle, from.height, from.speed];
 		});
 		return new BufferAttribute(Float32Array.from(values), 4);
@@ -559,19 +650,23 @@ export class GalaxyObjects {
 				galaxyRadius: layout.radius,
 				fragment: /* glsl */ `
 					varying float vBrightness;
+					varying float vTint;
 					void main() {
 						// A bright core inside a soft, gentle glow.
 						float d = length(gl_PointCoord - 0.5) * 2.0;
 						float core = exp(-d * d * 18.0);
 						float glow = exp(-d * d * 4.0) * 0.3;
 						float edge = 1.0 - smoothstep(0.8, 1.0, d);
-						gl_FragColor = vec4(vec3(1.0), vBrightness * (core + glow) * edge);
+						vec3 colour = mix(vec3(1.0), mix(${PROJECT_BLUE}, vec3(0.86, 0.95, 1.0), core * core), vTint);
+						gl_FragColor = vec4(colour, vBrightness * (core + glow) * edge);
 					}
 				`,
 			},
 		);
 		const notes = stars.map((star) => star.note);
+		points.geometry.setAttribute('aAround', aroundAttribute(stars));
 		points.geometry.setAttribute('aFrom', this.fromAttribute(notes, stars));
+		points.geometry.setAttribute('aTint', this.tintAttribute(notes));
 		const order = Float32Array.from(notes, (note) => this.order[note]!);
 		points.geometry.setAttribute('aOrder', new BufferAttribute(order, 1));
 		points.material.userData.appears = true;
@@ -636,6 +731,9 @@ export class GalaxyObjects {
 
 		const count = data.radius.length;
 		geometry.setAttribute('aOrder', new BufferAttribute(new Float32Array(count), 1));
+		geometry.setAttribute('aTint', new BufferAttribute(new Float32Array(count), 1));
+		geometry.setAttribute('aPulse', new BufferAttribute(new Float32Array(count).fill(NO_PULSE), 1));
+		geometry.setAttribute('aAround', new BufferAttribute(new Float32Array(count * 4), 4));
 		const from = new Float32Array(count * 4);
 		for (let i = 0; i < count; i++) {
 			from.set([data.radius[i]!, data.angle[i]!, data.height[i]!, data.speed[i]!], i * 4);
@@ -645,6 +743,7 @@ export class GalaxyObjects {
 		const material = new ShaderMaterial({
 			uniforms: {
 				uHovering: { value: 0 },
+				uClock: { value: 0 },
 				uTime: { value: 0 },
 				uMove: { value: 1 },
 				uShown: { value: ALL_SHOWN },
@@ -674,4 +773,10 @@ export class GalaxyObjects {
 		points.frustumCulled = false; // the shader moves the points, so Three.js can't tell where they are
 		return points;
 	}
+}
+
+/** What each of these goes round, or zeros for the center of the galaxy. */
+function aroundAttribute(places: readonly Place[]): BufferAttribute {
+	const values = places.flatMap(({ around }) => (around ? [around.radius, around.angle, around.height, around.speed] : [0, 0, 0, 0]));
+	return new BufferAttribute(Float32Array.from(values), 4);
 }

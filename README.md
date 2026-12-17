@@ -4,7 +4,7 @@ An Obsidian plugin that shows the vault as a 3D galaxy: the Home note is the cen
 
 `DESIGN.md` describes the look and `PLAN.md` how it was built.
 
-It only reads notes; it never creates, changes, moves or deletes them.
+It only reads; it never creates, changes, moves or deletes anything.
 
 ## Use
 
@@ -24,6 +24,12 @@ Click the orbit icon in the left ribbon, or run "Open galaxy" from the command p
 | `Esc` | One step back |
 
 The galaxy follows the vault as notes are added, renamed, deleted and linked. Brightness, rotation speed and quality are in Settings → Galaxy Viewer.
+
+## A project next to your notes
+
+Something you are making outside the vault can get its own small blue system just outside the rings: fill in its folder under Settings → Galaxy Viewer → Project folder. Every code file, start file and description becomes a star, and files that use each other are connected. It follows changes by itself, and a file you have just saved lights up.
+
+The galaxy opens nothing in that folder but code and descriptions. Keys, logins, logs, saved data, hidden files and installed packages stay closed.
 
 ## Develop
 

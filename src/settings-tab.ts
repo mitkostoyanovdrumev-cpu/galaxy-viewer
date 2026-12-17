@@ -1,6 +1,7 @@
-import { PluginSettingTab, Setting, type App } from 'obsidian';
+import { Notice, PluginSettingTab, Setting, type App } from 'obsidian';
 import type GalaxyViewerPlugin from './main';
-import { BRIGHTNESS, ROTATION_SPEED, type Quality } from './settings';
+import { isThere } from './project/project-folder';
+import { BRIGHTNESS, cleanFolder, ROTATION_SPEED, type Quality } from './settings';
 
 /** The plugin's page in Obsidian's settings. Changes show in an open galaxy right away. */
 // Obsidian 1.13 and later can also search settings that are described as data. We support
@@ -48,5 +49,36 @@ export class GalaxySettingTab extends PluginSettingTab {
 					.setValue(plugin.settings.quality)
 					.onChange((quality) => plugin.changeSettings({ quality: quality as Quality })),
 			);
+
+		new Setting(containerEl).setName('Project').setHeading();
+
+		new Setting(containerEl)
+			.setName('Project folder')
+			.setDesc(
+				'A folder outside your vault that gets its own blue system, for example a program you are making. ' +
+					'The galaxy only reads its code and descriptions, never keys, logins or logs. Leave it empty for none.',
+			)
+			.addText((text) => {
+				text.setPlaceholder('C:\\my project').setValue(plugin.settings.projectFolder);
+				// Only when you're done typing, so half a path is never looked up.
+				text.inputEl.addEventListener('change', () => void this.changeFolder(text.getValue()));
+			});
+
+		new Setting(containerEl)
+			.setName('Show the project')
+			.setDesc('Switch this off to see only your notes.')
+			.addToggle((toggle) =>
+				toggle.setValue(plugin.settings.showProject).onChange((showProject) => plugin.changeSettings({ showProject })),
+			);
+	}
+
+	private async changeFolder(typed: string): Promise<void> {
+		const projectFolder = cleanFolder(typed);
+		if (projectFolder === null) {
+			new Notice('Please fill in the whole path of the folder, starting with its drive.');
+			return;
+		}
+		if (projectFolder !== '' && !(await isThere(projectFolder))) new Notice(`There is no folder ${projectFolder} yet.`);
+		await this.plugin.changeSettings({ projectFolder });
 	}
 }
