@@ -90,6 +90,7 @@ First the galaxy's half, here:
 - [x] His core shows whether he's asleep, listening, working or talking.
 - [x] A blue spark flies from his core to each note he reads or saves. For a new note, it waits until the star is there.
 - [x] When Jarvis is closed, his core is calm. Without a status file, everything looks and works as it does now.
+- [x] His own browser and his saved missions (new since mission mode) don't become stars.
 
 Stop here: I test the links, then say OK. The core and the sparks are tried with a made-up status file on the test page, because Jarvis doesn't write one yet.
 

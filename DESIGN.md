@@ -52,7 +52,7 @@ My vault starts small (about 100 notes in 6 folders) and will grow over time. Wo
 | A code file, start file or description in it | A blue star on one of its rings |
 | A file that uses another one | A thin blue line |
 
-The plugin only reads the project folder. It opens nothing but code and descriptions, so keys, logins, logs and saved data stay out. The one exception is `galaxy.json`, the small status file Jarvis writes for the galaxy.
+The plugin only reads the project folder. It opens nothing but code and descriptions, so keys, logins, logs and saved data stay out. So do the folders with his own browser and his saved missions. The one exception is `galaxy.json`, the small status file Jarvis writes for the galaxy.
 
 ## How Jarvis and the galaxy talk
 Jarvis talks to the galaxy in two simple ways. The galaxy never sends anything back and never writes in his folder.
@@ -78,10 +78,10 @@ Names in a link are URL-encoded. A link can only move the camera and show a note
 }
 ```
 
-- `state` is `asleep`, `listening`, `working` or `speaking`. Times are seconds since 1970, as Python's `time.time()` gives them.
+- `state` is `asleep`, `listening`, `working` or `speaking`. A mission that runs while he's asleep counts as `working`. Times are seconds since 1970, as Python's `time.time()` gives them.
 - `notes` holds the last few notes he read or saved, at most five, each with its path in the vault and when he used it.
-- Jarvis writes it when something changes, and every 10 seconds while he's awake. If it's older than 30 seconds, the galaxy takes him to be asleep, so a crash never leaves him talking forever.
-- He writes it to a temporary file first and then swaps it in, so the galaxy never reads half a file.
+- Jarvis writes it when something changes, and every 10 seconds while he's awake or on a mission. If it's older than 30 seconds, the galaxy takes him to be asleep, so a crash never leaves him talking forever.
+- He writes it to a temporary file first and then swaps it in, so the galaxy never reads half a file. Now and then Windows refuses the swap because the galaxy is just reading; then he tries again a moment later.
 - It never holds what was said, what a note says, or any key.
 - Without this file, the core looks the way it did before.
 

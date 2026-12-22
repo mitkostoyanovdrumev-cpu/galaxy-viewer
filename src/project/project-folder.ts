@@ -5,7 +5,7 @@
  */
 import { watch, type FSWatcher } from 'fs';
 import { readdir, readFile, stat } from 'fs/promises';
-import { basename, join } from 'path';
+import { basename, isAbsolute, join } from 'path';
 import { buildProject, isProjectFolder, isProjectPart, type Project, type ProjectFile } from './project';
 import { readStatus, STATUS_FILE, STATUS_MOST_BYTES, type ProjectStatus } from './status';
 
@@ -15,11 +15,20 @@ const MOST = { files: 400, folders: 1500, depth: 8, bytes: 1_000_000 };
 /** How long the folder has to be quiet before the galaxy follows a change, in ms. */
 const SETTLE_MS = 400;
 
+/** How often to look for changes in the folders inside, in ms. */
+const LOOK_MS = 2000;
+
 /** How often to look again for a folder that isn't there, in ms. */
 const RETRY_MS = 20_000;
 
 /** The status file is gone for an instant while a new one is swapped in; how long to wait before believing it, in ms. */
 const SWAP_MS = 100;
+
+/** A file as it was last read, with what shows whether it has been saved since. */
+interface ReadFile extends ProjectFile {
+	size: number;
+	saved: number;
+}
 
 export class ProjectFolder {
 	private watcher: FSWatcher | null = null;
@@ -29,8 +38,8 @@ export class ProjectFolder {
 	private again = false;
 	private readingStatus = false;
 	private statusAgain = false;
-	/** What each file said last time (null: the folder wasn't there), to see which ones changed. Undefined before the first time. */
-	private texts: Map<string, string> | null | undefined = undefined;
+	/** The files as they were last time (null: the folder wasn't there), to see which ones changed. Undefined before the first time. */
+	private files: Map<string, ReadFile> | null | undefined = undefined;
 
 	/**
 	 * @param onChange is called with the project (or null if the folder isn't there), first when it
@@ -63,19 +72,26 @@ export class ProjectFolder {
 		this.watcher = null;
 	}
 
-	/** Asks Windows to tell us when something in the folder changes. */
+	/**
+	 * Asks Windows to tell us when something in the main folder changes. Not in the folders inside:
+	 * every message costs Obsidian time, and while Jarvis is on a mission, his own browser there saves
+	 * hundreds of files at once. Nor a watcher for each folder: then Windows refuses to rename the main
+	 * one. read() comes by every LOOK_MS to see what's new inside.
+	 */
 	private follow(): void {
 		try {
-			const watcher = watch(this.folder, { recursive: true }, (_, name) => {
+			const watcher = watch(this.folder, (_, name) => {
+				// When the folder itself is deleted, Windows keeps repeating its whole path, for ever.
+				if (name !== null && isAbsolute(name)) return gone();
 				if (name === null || matters(name)) this.readIn(SETTLE_MS);
 				if (name === null || name === STATUS_FILE) void this.readStatus();
 			});
-			// For example when the folder itself is deleted or renamed.
-			watcher.on('error', () => {
+			const gone = () => {
 				watcher.close();
 				if (this.watcher === watcher) this.watcher = null;
 				this.readIn(SETTLE_MS);
-			});
+			};
+			watcher.on('error', gone);
 			this.watcher = watcher;
 		} catch {
 			this.watcher = null; // it isn't there; read() looks again later
@@ -120,21 +136,26 @@ export class ProjectFolder {
 			return;
 		}
 		this.reading = true;
-		const files = await readProjectFiles(this.folder);
+		const before = this.files;
+		const files = await readProjectFiles(this.folder, before);
 		this.reading = false;
 		if (this.stopped) return;
+		if (!files) {
+			// If it was only renamed, Windows would go on about that folder, even when there's a new one here.
+			this.watcher?.close();
+			this.watcher = null;
+		}
 
-		const before = this.texts;
-		this.texts = files && new Map(files.map((file) => [file.path, file.text]));
-		const changed = before && files ? files.filter((file) => before.get(file.path) !== file.text) : [];
-		// Windows also mentions folders in which nothing has really changed.
-		const same = before === undefined ? false : changed.length === 0 && before?.size === this.texts?.size;
+		this.files = files && new Map(files.map((file) => [file.path, file]));
+		const changed = before && files ? files.filter((file) => before.get(file.path)?.text !== file.text) : [];
+		// Most of the time nothing has really changed.
+		const same = before === undefined ? false : changed.length === 0 && before?.size === this.files?.size;
 		if (!same) this.onChange(files && buildProject(basename(this.folder), files), changed.map((file) => file.path));
 
 		if (this.again) {
 			this.again = false;
 			this.readIn(SETTLE_MS);
-		} else if (!this.watcher) this.readIn(RETRY_MS);
+		} else if (this.timer === null) this.readIn(this.watcher ? LOOK_MS : RETRY_MS);
 	}
 }
 
@@ -147,13 +168,9 @@ async function readSmallFile(path: string): Promise<string | null> {
 	}
 }
 
-/** Whether a change to this file or folder can change the galaxy. Logs and saved data change all the time. */
+/** Whether a change to this file or folder in the main folder can change the galaxy. Logs and saved data change all the time. */
 function matters(name: string): boolean {
-	const path = name.split('\\').join('/');
-	if (isProjectPart(path)) return true;
-	// Deleting or renaming a whole folder only mentions the folder itself.
-	const pieces = path.split('/');
-	return !pieces[pieces.length - 1]!.includes('.') && pieces.every(isProjectFolder);
+	return isProjectPart(name) || (!name.includes('.') && isProjectFolder(name));
 }
 
 /** True if there is a folder here. */
@@ -165,9 +182,12 @@ export async function isThere(folder: string): Promise<boolean> {
 	}
 }
 
-/** Every file that becomes a star, or null if the folder isn't there. */
-export async function readProjectFiles(folder: string): Promise<ProjectFile[] | null> {
-	const files: ProjectFile[] = [];
+/**
+ * Every file that becomes a star, or null if the folder isn't there. With the files as they were
+ * before, it only opens the ones that were saved since.
+ */
+export async function readProjectFiles(folder: string, before?: ReadonlyMap<string, ReadFile> | null): Promise<ReadFile[] | null> {
+	const files: ReadFile[] = [];
 	let folders = 0;
 	const look = async (inside: string[]): Promise<boolean> => {
 		if (++folders > MOST.folders) return true;
@@ -185,11 +205,15 @@ export async function readProjectFiles(folder: string): Promise<ProjectFile[] | 
 				if (place.length < MOST.depth && isProjectFolder(entry.name)) await look(place);
 			} else if (entry.isFile() && isProjectPart(path) && files.length < MOST.files) {
 				try {
-					const { size, birthtimeMs } = await stat(join(folder, ...place));
-					const text = size > MOST.bytes ? '' : await readFile(join(folder, ...place), 'utf8');
-					files.push({ path, text, created: birthtimeMs });
+					const { size, birthtimeMs, mtimeMs } = await stat(join(folder, ...place));
+					const known = before?.get(path);
+					if (known && known.size === size && known.saved === mtimeMs) files.push(known);
+					else {
+						const text = size > MOST.bytes ? '' : await readFile(join(folder, ...place), 'utf8');
+						files.push({ path, text, created: birthtimeMs, size, saved: mtimeMs });
+					}
 				} catch {
-					// It was deleted or is being written right now; the next change brings us back here.
+					// It was deleted or is being written right now; the next look finds out.
 				}
 			}
 		}

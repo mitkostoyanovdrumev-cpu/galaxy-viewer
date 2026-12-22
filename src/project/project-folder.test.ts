@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import type { Project } from './project';
 import { ProjectFolder, readProjectFiles } from './project-folder';
 import { STATUS_FILE, type ProjectStatus } from './status';
@@ -56,6 +57,16 @@ test('reads code and descriptions, and nothing else', async () => {
 	assert.equal(await readProjectFiles(folder), null, 'a folder that is not there');
 });
 
+test('looking again only opens the files that were saved since', async () => {
+	const folder = makeProject();
+	const first = new Map((await readProjectFiles(folder))!.map((file) => [file.path, file]));
+	writeFileSync(join(folder, 'tools', 'apps.py'), '"""Closes apps."""\n');
+	const second = new Map((await readProjectFiles(folder, first))!.map((file) => [file.path, file]));
+	assert.equal(second.get('main.py'), first.get('main.py'), 'the very same as before');
+	assert.equal(second.get('tools/apps.py')!.text, '"""Closes apps."""\n');
+	rmSync(folder, { recursive: true });
+});
+
 test('reading and following changes nothing in the folder', async (t) => {
 	const folder = makeProject();
 	const look = () => (readdirSync(folder, { recursive: true }) as string[]).sort()
@@ -78,6 +89,10 @@ test('follows saved, new, renamed and deleted files, and ignores logs', async (t
 
 	writeFileSync(join(folder, 'log.txt'), 'he said hello');
 	writeFileSync(join(folder, 'session.json'), '{}');
+	mkdirSync(join(folder, 'browser_profile', 'Default'), { recursive: true });
+	writeFileSync(join(folder, 'browser_profile', 'Default', 'page.js'), '// from a website');
+	mkdirSync(join(folder, 'missions'));
+	writeFileSync(join(folder, 'missions', 'headsets.md'), '# Headsets');
 	await pause(900);
 	assert.equal(seen.length, 1, 'logs and saved data should not matter');
 
@@ -152,6 +167,19 @@ test('says at once what the project is doing, each time its status file is swapp
 	await pause(300);
 	assert.equal(seen.length, after, 'after stop() it should be quiet');
 	rmSync(folder, { recursive: true });
+});
+
+test('stays calm when the whole folder is deleted', async (t) => {
+	const folder = makeProject();
+	const { project, next } = follow(t, folder);
+	await project.start();
+	await next(1);
+	rmSync(folder, { recursive: true });
+	assert.equal((await next(2)).project, null);
+	// Windows repeats the name of a deleted folder for ever to whoever is still watching it.
+	const before = performance.eventLoopUtilization();
+	await pause(500);
+	assert.ok(performance.eventLoopUtilization(before).utilization < 0.5, 'it should not keep the computer busy');
 });
 
 test('a folder that is not there is no project', async (t) => {

@@ -39,9 +39,9 @@ const KINDS = new Set(
 	'py js mjs cjs ts tsx jsx gs html css bat cmd ps1 sh cs c h cpp hpp java kt rs go rb php lua md'.split(' '),
 );
 
-/** Folders with things other people made, or that a computer made. */
+/** Folders with things other people made, or that a computer made. Jarvis saves his own browser and his missions in the last two. */
 const SKIPPED_FOLDERS = new Set(
-	'node_modules venv env __pycache__ site-packages dist build out target vendor coverage'.split(' '),
+	'node_modules venv env __pycache__ site-packages dist build out target vendor coverage browser_profile missions'.split(' '),
 );
 
 /** Files that hold secrets in spite of their kind, such as secrets.py. */

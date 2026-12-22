@@ -27,6 +27,13 @@ test('installed packages, hidden folders and build output are left out', () => {
 	}
 });
 
+test('what Jarvis saves while he works is left out, but not the code that saves it', () => {
+	for (const path of ['browser_profile/Default/Extensions/x/1.0_0/page.js', 'missions/2026-12-22 Headsets.md']) {
+		assert.equal(isProjectPart(path), false, path);
+	}
+	for (const path of ['tools/browser.py', 'tools/missions.py', 'mission_control.html']) assert.ok(isProjectPart(path), path);
+});
+
 test('a file that is not a part never gets into the project, whatever it says', () => {
 	const project = buildProject('Robot', [file('main.py'), file('gemini_key.dat', 'AIza-very-secret')]);
 	assert.deepEqual(project.parts.map((part) => part.path), ['main.py']);
