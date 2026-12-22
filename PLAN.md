@@ -95,8 +95,10 @@ First the galaxy's half, here:
 Stop here: I test the links, then say OK. The core and the sparks are tried with a made-up status file on the test page, because Jarvis doesn't write one yet.
 
 Then Jarvis's half, in his own Claude session and never from here:
-- [ ] He understands "show me … in the galaxy", "start the tour", "play the time-lapse" and "show the whole galaxy".
-- [ ] He writes the status file: his state, and the notes he reads and saves.
-- [ ] His own tests still pass, and he works the same when Obsidian is closed.
+- [x] He understands "show me … in the galaxy", "start the tour", "play the time-lapse" and "show the whole galaxy".
+- [x] He writes the status file: his state, and the notes he reads and saves.
+- [x] His own tests still pass, and he works the same when Obsidian is closed.
 
 Done when: I say "Hey Jarvis, show me Three.js in the galaxy", it flies there, and his core ripples while he answers.
+
+Finished on December 23, 2026, without that last test. His half passes its own tests and fits the galaxy when both run together in a test folder, but I haven't tried it by voice yet.
