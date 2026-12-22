@@ -18,6 +18,9 @@ export const SPARKS = {
 	bow: 0.17,
 	/** The longest pause before the next spark sets off, in seconds. */
 	pause: 0.6,
+	/** The most sparks that are sent somewhere on purpose at the same time, and how much quicker they fly. */
+	mostSent: 8,
+	sentPace: 1.7,
 };
 
 type Point = [number, number, number];
@@ -30,6 +33,10 @@ export interface Spark {
 	progress: number;
 	/** This flight is this much quicker or slower than usual. */
 	pace: number;
+	/** True if it was sent on purpose, instead of travelling along a link by chance. */
+	sent?: boolean;
+	/** How long it still waits before it sets off, in seconds. */
+	delay?: number;
 }
 
 /** A point along the curved path between two stars: `t` is 0 at the start and 1 at the end. */
@@ -83,21 +90,44 @@ export class SparkTraffic {
 		this.allowed = test;
 	}
 
+	/** Sends a spark from one note to another, whether or not they are linked. */
+	send(from: number, to: number, delay = 0): void {
+		if (this.count(true) >= SPARKS.mostSent) return;
+		this.sparks.push({ from, to, progress: 0, pace: SPARKS.sentPace, sent: true, delay });
+	}
+
+	private count(sent: boolean): number {
+		return this.sparks.filter((spark) => (spark.sent ?? false) === sent).length;
+	}
+
 	/**
 	 * Moves the sparks on and lets new ones set off.
 	 * @param distance how far apart two notes are, in galaxy units.
+	 * @returns the notes that a spark that was sent to them has just reached.
 	 */
-	update(seconds: number, distance: (from: number, to: number) => number = () => 60): void {
+	update(seconds: number, distance: (from: number, to: number) => number = () => 60): number[] {
+		const reached: number[] = [];
 		for (let i = this.sparks.length - 1; i >= 0; i--) {
 			const spark = this.sparks[i]!;
+			if (spark.delay) {
+				spark.delay = Math.max(0, spark.delay - seconds);
+				if (this.allowed(spark.from) && this.allowed(spark.to)) continue;
+			}
+			const before = spark.progress;
 			const flight = SPARKS.seconds + SPARKS.secondsPerUnit * distance(spark.from, spark.to);
 			spark.progress += (seconds * spark.pace) / flight;
 			const gone = !this.allowed(spark.from) || !this.allowed(spark.to);
+			if (!gone && spark.sent && before < 1 && spark.progress >= 1) reached.push(spark.to);
 			if (gone || spark.progress >= 1 + SPARKS.tail) this.sparks.splice(i, 1);
 		}
+		this.setOff(seconds);
+		return reached;
+	}
 
+	/** Lets the next spark set off along a link, when it's time. */
+	private setOff(seconds: number): void {
 		this.wait -= seconds;
-		if (this.wait > 0 || this.sparks.length >= this.limit || this.candidates.length === 0) return;
+		if (this.wait > 0 || this.count(false) >= this.limit || this.candidates.length === 0) return;
 		const [a, b] = this.candidates[Math.floor(this.random() * this.candidates.length)]!;
 		if (!this.allowed(a) || !this.allowed(b)) return; // try another one next time
 		const [from, to] = this.random() < 0.5 ? [a, b] : [b, a];

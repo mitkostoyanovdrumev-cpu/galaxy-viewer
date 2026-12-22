@@ -1,11 +1,13 @@
 /**
  * Reads the project folder from the disk and follows it while it changes. It
- * only ever reads, and only opens files that {@link isProjectPart} allows.
+ * only ever reads, and only opens files that {@link isProjectPart} allows, and
+ * the project's own small status file (see status.ts).
  */
 import { watch, type FSWatcher } from 'fs';
 import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { buildProject, isProjectFolder, isProjectPart, type Project, type ProjectFile } from './project';
+import { readStatus, STATUS_FILE, STATUS_MOST_BYTES, type ProjectStatus } from './status';
 
 /** A folder with more than this isn't read further, so a wrong folder can't slow the galaxy down. */
 const MOST = { files: 400, folders: 1500, depth: 8, bytes: 1_000_000 };
@@ -16,12 +18,17 @@ const SETTLE_MS = 400;
 /** How often to look again for a folder that isn't there, in ms. */
 const RETRY_MS = 20_000;
 
+/** The status file is gone for an instant while a new one is swapped in; how long to wait before believing it, in ms. */
+const SWAP_MS = 100;
+
 export class ProjectFolder {
 	private watcher: FSWatcher | null = null;
 	private timer: number | null = null;
 	private stopped = false;
 	private reading = false;
 	private again = false;
+	private readingStatus = false;
+	private statusAgain = false;
 	/** What each file said last time (null: the folder wasn't there), to see which ones changed. Undefined before the first time. */
 	private texts: Map<string, string> | null | undefined = undefined;
 
@@ -29,16 +36,19 @@ export class ProjectFolder {
 	 * @param onChange is called with the project (or null if the folder isn't there), first when it
 	 * has been read and then each time something is different, with the paths of the files that are
 	 * new or say something else.
+	 * @param onStatus is called with what the project says it's doing, right away when that changes,
+	 * or with null if it doesn't say.
 	 */
 	constructor(
 		readonly folder: string,
 		private readonly onChange: (project: Project | null, changed: string[]) => void,
+		private readonly onStatus: (status: ProjectStatus | null) => void = () => {},
 	) {}
 
 	/** Reads the folder and follows it from then on, until stop(). */
 	async start(): Promise<void> {
 		this.follow();
-		await this.read();
+		await Promise.all([this.read(), this.readStatus()]);
 	}
 
 	/** Where a file of the project is on the disk; null is the folder itself. */
@@ -58,6 +68,7 @@ export class ProjectFolder {
 		try {
 			const watcher = watch(this.folder, { recursive: true }, (_, name) => {
 				if (name === null || matters(name)) this.readIn(SETTLE_MS);
+				if (name === null || name === STATUS_FILE) void this.readStatus();
 			});
 			// For example when the folder itself is deleted or renamed.
 			watcher.on('error', () => {
@@ -76,9 +87,31 @@ export class ProjectFolder {
 		if (this.timer !== null) window.clearTimeout(this.timer);
 		this.timer = window.setTimeout(() => {
 			this.timer = null;
-			if (!this.watcher) this.follow();
+			if (!this.watcher) {
+				this.follow();
+				void this.readStatus();
+			}
 			void this.read();
 		}, ms);
+	}
+
+	private async readStatus(): Promise<void> {
+		this.statusAgain = true;
+		if (this.readingStatus) return; // the loop below goes round once more
+		this.readingStatus = true;
+		while (this.statusAgain && !this.stopped) {
+			this.statusAgain = false;
+			let text = await readSmallFile(join(this.folder, STATUS_FILE));
+			if (text === null) {
+				await new Promise((resolve) => window.setTimeout(resolve, SWAP_MS));
+				text = await readSmallFile(join(this.folder, STATUS_FILE));
+			}
+			if (this.stopped) break;
+			const status = text === null ? null : readStatus(text);
+			// Half a file, or something else: what it said before still counts.
+			if (text === null || status) this.onStatus(status);
+		}
+		this.readingStatus = false;
 	}
 
 	private async read(): Promise<void> {
@@ -102,6 +135,15 @@ export class ProjectFolder {
 			this.again = false;
 			this.readIn(SETTLE_MS);
 		} else if (!this.watcher) this.readIn(RETRY_MS);
+	}
+}
+
+/** The text of a file, '' if it's too big to be a status, or null if it isn't there. */
+async function readSmallFile(path: string): Promise<string | null> {
+	try {
+		return (await stat(path)).size > STATUS_MOST_BYTES ? '' : await readFile(path, 'utf8');
+	} catch {
+		return null;
 	}
 }
 

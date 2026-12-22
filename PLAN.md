@@ -79,3 +79,23 @@ Done when: it looks as good as the reference and runs smoothly.
 - [x] Search, hover, the tour and the time-lapse include it. A setting changes the folder or switches it off.
 
 Done when: I change something in Jarvis and see it in the galaxy.
+
+## Milestone 10: Jarvis controls the galaxy
+How the two talk is in `DESIGN.md`, under "How Jarvis and the galaxy talk".
+
+First the galaxy's half, here:
+- [x] A link opens the galaxy, flies to a note and shows it, also when the galaxy or Obsidian was still closed.
+- [x] Links for the tour, the time-lapse and the whole galaxy.
+- [x] Read Jarvis's status file as soon as it changes, and check everything in it before using it.
+- [x] His core shows whether he's asleep, listening, working or talking.
+- [x] A blue spark flies from his core to each note he reads or saves. For a new note, it waits until the star is there.
+- [x] When Jarvis is closed, his core is calm. Without a status file, everything looks and works as it does now.
+
+Stop here: I test the links, then say OK. The core and the sparks are tried with a made-up status file on the test page, because Jarvis doesn't write one yet.
+
+Then Jarvis's half, in his own Claude session and never from here:
+- [ ] He understands "show me … in the galaxy", "start the tour", "play the time-lapse" and "show the whole galaxy".
+- [ ] He writes the status file: his state, and the notes he reads and saves.
+- [ ] His own tests still pass, and he works the same when Obsidian is closed.
+
+Done when: I say "Hey Jarvis, show me Three.js in the galaxy", it flies there, and his core ripples while he answers.

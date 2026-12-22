@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Project } from './project';
 import { ProjectFolder, readProjectFiles } from './project-folder';
+import { STATUS_FILE, type ProjectStatus } from './status';
 
 // Inside Obsidian, timers belong to a window.
 Object.assign(global, { window: global });
@@ -101,6 +102,55 @@ test('follows saved, new, renamed and deleted files, and ignores logs', async (t
 	writeFileSync(join(folder, 'main.py'), 'back again');
 	await pause(900);
 	assert.equal(seen.length, 5, 'after stop() it should be quiet');
+	rmSync(folder, { recursive: true });
+});
+
+test('says at once what the project is doing, each time its status file is swapped for a new one', async (t) => {
+	const folder = makeProject();
+	const file = join(folder, STATUS_FILE);
+	const say = (state: string, time: number) => {
+		writeFileSync(`${file}.tmp`, JSON.stringify({ state, time, notes: [] }));
+		renameSync(`${file}.tmp`, file);
+	};
+	const seen: (ProjectStatus | null)[] = [];
+	let projects = 0;
+	const project = new ProjectFolder(folder, () => projects++, (status) => seen.push(status));
+	t.after(() => project.stop());
+	const until = async (test: () => boolean, what: string) => {
+		for (let waited = 0; !test(); waited += 20) {
+			assert.ok(waited < 5000, what);
+			await pause(20);
+		}
+	};
+	const last = () => seen[seen.length - 1];
+
+	say('asleep', 1);
+	await project.start();
+	await until(() => last()?.activity === 'asleep', 'it should read the status when it starts');
+	for (const [time, state] of ['listening', 'working', 'speaking', 'listening'].entries()) {
+		say(state, 10 + time);
+		await until(() => last()?.time === 10 + time, `it should notice "${state}"`);
+		assert.equal(last()!.activity, state);
+	}
+
+	const count = seen.length;
+	writeFileSync(file, '{"state": "spea');
+	await pause(300);
+	assert.equal(last()!.activity, 'listening', 'a half-written file changes nothing');
+	writeFileSync(file, JSON.stringify({ state: 'speaking', time: 20, more: 'x'.repeat(20_000) }));
+	await pause(300);
+	assert.equal(seen.length, count, 'something that big is not a status');
+
+	rmSync(file);
+	await until(() => last() === null, 'without the file, nothing is known');
+	await pause(600);
+	assert.equal(projects, 1, 'the status is not a star, so the galaxy stays the same');
+
+	project.stop();
+	const after = seen.length;
+	say('speaking', 30);
+	await pause(300);
+	assert.equal(seen.length, after, 'after stop() it should be quiet');
 	rmSync(folder, { recursive: true });
 });
 

@@ -1,7 +1,8 @@
 /**
  * The heart of the project's small system: a blue glowing core with a ring of
  * light that ripples like a voice, the rings its files are on, and the faint
- * path it follows round the galaxy. The files themselves are drawn together
+ * path it follows round the galaxy. The core shows what the project is doing,
+ * if it says so (see core-mood.ts). The files themselves are drawn together
  * with the notes (see galaxy-objects.ts).
  */
 import {
@@ -23,6 +24,7 @@ import type { ProjectLayout } from '../galaxy/project-layout';
 import { BEHIND_HOLE } from './black-hole';
 import { bothSides, sideUniform, SIDES } from './both-sides';
 import type { Point } from './camera-rig';
+import type { CoreMood } from './core-mood';
 
 /** The colour of everything that belongs to the project, for the shaders. */
 export const PROJECT_BLUE = 'vec3(0.36, 0.69, 1.0)';
@@ -77,6 +79,10 @@ const CORE_FRAGMENT = /* glsl */ `
 	uniform float uClock;
 	uniform float uLight;   // how bright it is: its share of appearing, dimmed or not, and the settings
 	uniform float uPulse;   // 1 at the moment something in the project changes, dying away
+	uniform float uKnown;   // 1 if the project says what it's doing, or 0
+	uniform float uRipple;  // how far its ring ripples then
+	uniform float uTurned;  // how far the arcs have turned
+	uniform float uArcs;    // how bright they are
 	varying vec2 vPoint;
 	varying float vSeen;
 
@@ -130,16 +136,17 @@ const CORE_FRAGMENT = /* glsl */ `
 		float fades = 1.0 - smoothstep(1.6, ${(EXTENT - 0.1).toFixed(2)}, d);
 		light += ${PROJECT_BLUE} * (1.0 - inside) * exp(-(d - 1.0) * 2.1) * 0.5 * fades;
 
-		// The voice: a thin ring that ripples, sometimes quietly and sometimes lively.
+		// The voice: a thin ring that ripples as the project talks, or by itself, sometimes quietly and
+		// sometimes lively, if the project never says what it's doing.
 		float talk = 0.5 + 0.5 * sin(uClock * 0.53) * sin(uClock * 0.31 + 1.3);
-		talk = 0.15 + 0.85 * talk * talk + 1.2 * uPulse;
+		talk = mix(0.15 + 0.85 * talk * talk, uRipple, uKnown) + 1.2 * uPulse;
 		float wave = 0.5 * sin(angle * 9.0 + uClock * 3.1) + 0.35 * sin(angle * 14.0 - uClock * 4.3) + 0.4 * sin(angle * 5.0 + uClock * 1.9);
 		light += vec3(0.55, 0.82, 1.0) * line(d - 1.58 - 0.085 * talk * wave, 0.022) * 0.95;
 		light += ${PROJECT_BLUE} * line(d - 1.58 + 0.085 * talk * wave, 0.016) * 0.45;
 
 		// Two thin arcs that turn slowly around everything.
-		float arcs = smoothstep(0.1, 0.25, sin(angle * 2.0 + uClock * 0.35));
-		light += ${PROJECT_BLUE} * line(d - 2.05, 0.02) * arcs * 0.6;
+		float arcs = smoothstep(0.1, 0.25, sin(angle * 2.0 + uTurned));
+		light += ${PROJECT_BLUE} * line(d - 2.05, 0.02) * arcs * uArcs;
 
 		light *= 0.94 + 0.06 * sin(uClock * 1.1) + 0.7 * uPulse;
 		gl_FragColor = vec4(light, inside) * uLight * vSeen;
@@ -181,6 +188,10 @@ export class ProjectSystem {
 				uClock: { value: 0 },
 				uLight: { value: 0 },
 				uPulse: { value: 0 },
+				uKnown: { value: 0 },
+				uRipple: { value: 0 },
+				uTurned: { value: 0 },
+				uArcs: { value: 0 },
 			},
 			vertexShader: CORE_VERTEX,
 			fragmentShader: CORE_FRAGMENT,
@@ -209,13 +220,18 @@ export class ProjectSystem {
 	 * @param shown how far it has appeared in the time-lapse, from 0 to 1.
 	 * @param pulse 1 at the moment something in the project changes, dying away.
 	 * @param dimmed true while something else is pointed out.
+	 * @param mood what the project is doing.
 	 */
-	update(center: Point, clock: number, shown: number, pulse: number, dimmed: boolean): void {
+	update(center: Point, clock: number, shown: number, pulse: number, dimmed: boolean, mood: CoreMood): void {
 		this.center.value.set(...center);
 		const light = shown * this.brightness.value;
 		this.core.uniforms.uClock!.value = clock;
-		this.core.uniforms.uLight!.value = light * (dimmed ? 0.3 : 1);
-		this.core.uniforms.uPulse!.value = pulse;
+		this.core.uniforms.uLight!.value = light * mood.light * (dimmed ? 0.3 : 1);
+		this.core.uniforms.uPulse!.value = Math.max(pulse, mood.flash);
+		this.core.uniforms.uKnown!.value = mood.known;
+		this.core.uniforms.uRipple!.value = mood.ripple;
+		this.core.uniforms.uTurned!.value = mood.turned % (2 * Math.PI);
+		this.core.uniforms.uArcs!.value = mood.arcs;
 		this.rings.uniforms.uOpacity!.value = LINES.ring * light * (dimmed ? 0.4 : 1) * (1 + pulse);
 		this.path.uniforms.uOpacity!.value = LINES.path * light;
 	}

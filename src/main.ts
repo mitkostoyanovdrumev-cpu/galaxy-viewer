@@ -1,5 +1,6 @@
 import { Plugin, WorkspaceLeaf } from 'obsidian';
 import { GalaxyView, VIEW_TYPE_GALAXY } from './galaxy-view';
+import { readRequest } from './galaxy/request';
 import { DEFAULT_SETTINGS, readSettings, type GalaxySettings } from './settings';
 import { GalaxySettingTab } from './settings-tab';
 
@@ -34,6 +35,16 @@ export default class GalaxyViewerPlugin extends Plugin {
 				void this.openGalaxy();
 			},
 		});
+
+		// Links that open the galaxy, from Jarvis for example: obsidian://galaxy-viewer?note=Home
+		this.registerObsidianProtocolHandler('galaxy-viewer', (params) => {
+			const request = readRequest(params);
+			// The link may be what started Obsidian, so wait until it's ready.
+			this.app.workspace.onLayoutReady(async () => {
+				const view = await this.openGalaxy();
+				if (request) view?.follow(request);
+			});
+		});
 	}
 
 	/** Saves changed settings (in this plugin's own data.json) and shows them in an open galaxy. */
@@ -49,7 +60,7 @@ export default class GalaxyViewerPlugin extends Plugin {
 	 * Shows the galaxy. If a galaxy tab is already open, switches to it;
 	 * otherwise opens a new tab.
 	 */
-	async openGalaxy() {
+	async openGalaxy(): Promise<GalaxyView | null> {
 		const { workspace } = this.app;
 		let leaf: WorkspaceLeaf | undefined =
 			workspace.getLeavesOfType(VIEW_TYPE_GALAXY)[0];
@@ -58,5 +69,6 @@ export default class GalaxyViewerPlugin extends Plugin {
 			await leaf.setViewState({ type: VIEW_TYPE_GALAXY, active: true });
 		}
 		await workspace.revealLeaf(leaf);
+		return leaf.view instanceof GalaxyView ? leaf.view : null;
 	}
 }

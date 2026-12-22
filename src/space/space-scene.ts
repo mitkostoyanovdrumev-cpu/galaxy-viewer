@@ -6,9 +6,12 @@
 import { LinearSRGBColorSpace, PerspectiveCamera, Scene, WebGLRenderer } from 'three';
 import type { Galaxy } from '../galaxy-model';
 import type { GalaxyLayout } from '../galaxy/layout';
+import type { Spark } from '../galaxy/sparks';
+import { activityNow, type ProjectStatus } from '../project/status';
 import type { GalaxySettings, Quality } from '../settings';
 import { CameraRig } from './camera-rig';
 import { Comet } from './comet';
+import { CoreMood } from './core-mood';
 import { GalaxyObjects, MIDDLE } from './galaxy-objects';
 import { Glow } from './glow';
 import { pickPoint, wasClick, type PointerMoment, type ScreenPoint } from './picking';
@@ -100,6 +103,9 @@ export class SpaceScene {
 	private galaxyTime = 0;
 	/** The same for the black hole's disc. */
 	private holeTime = 40;
+	/** What the project says it's doing, if it does, and how its core shows that. */
+	private status: ProjectStatus | null = null;
+	private readonly mood = new CoreMood();
 	/** How fast galaxy time runs: 1 normally, easing to 0 while the stars should hold still. */
 	private timeSpeed = 1;
 
@@ -251,6 +257,8 @@ export class SpaceScene {
 			from,
 			fadeIn: !before || !sameOrbits(before, layout),
 			clock: old?.seconds ?? 0,
+			mood: this.mood,
+			sparks: origins && old ? moveSparks(old.sentSparks, origins) : [],
 		});
 		this.galaxyRadius = layout.radius;
 		this.reach = layout.reach;
@@ -285,6 +293,16 @@ export class SpaceScene {
 	/** Lights up these notes for a moment, because they have just changed. */
 	pulse(notes: ReadonlySet<number>): void {
 		this.galaxy?.pulse(notes);
+	}
+
+	/** Lets the project's core show what the project says it's doing; null if it doesn't say. */
+	setStatus(status: ProjectStatus | null): void {
+		this.status = status;
+	}
+
+	/** Sends a spark from the project's core to each of these notes, which light up when it arrives. */
+	sendSparks(notes: readonly number[]): void {
+		this.galaxy?.sendSparks(notes);
 	}
 
 	/**
@@ -440,6 +458,7 @@ export class SpaceScene {
 		this.rig.update(seconds);
 		this.updateTour(seconds);
 		this.updateTimelapse(seconds);
+		this.mood.update(seconds, activityNow(this.status, Date.now() / 1000));
 		this.galaxy?.advance(seconds, this.galaxyTime);
 		this.comet.update(seconds, this.galaxyRadius);
 		this.updateHover();
@@ -552,6 +571,7 @@ export class SpaceScene {
 				// The first time there is something to see: start where the whole galaxy fits.
 				this.placed = true;
 				this.rig.jumpTo(cameraFor('tilted', this.galaxyRadius, this.camera.aspect, this.reach));
+				if (this.focused !== null) this.flyTo(this.focused); // it was sent there before the tab had a size
 			}
 			this.draw(); // redraw at once, so resizing never flashes an empty frame
 		}
@@ -628,6 +648,14 @@ export class SpaceScene {
 
 		canvas.addEventListener('dblclick', () => this.resetView(), options);
 	}
+}
+
+/** The same sparks in a new galaxy, without the ones whose notes are gone. */
+function moveSparks(sparks: readonly Spark[], origins: readonly (number | null)[]): Spark[] {
+	return sparks.flatMap((spark) => {
+		const [from, to] = [origins.indexOf(spark.from), origins.indexOf(spark.to)];
+		return from === -1 || to === -1 ? [] : [{ ...spark, from, to }];
+	});
 }
 
 /** True if the orbit lines and the dust belt are in the same places in both. */

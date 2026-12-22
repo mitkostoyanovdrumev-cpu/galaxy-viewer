@@ -39,7 +39,7 @@ export class NotePanel {
 	/** The note on show, and the component that owns its rendered text. */
 	private file: TFile | null = null;
 	private rendered: Component | null = null;
-	/** Counts calls to show(), so a slow earlier one can't overwrite a newer one. */
+	/** Counts each time something else is shown or the panel closes, so a note that loads slowly can't pop up after that. */
 	private showCount = 0;
 
 	/**
@@ -140,6 +140,7 @@ export class NotePanel {
 	}
 
 	hide(): void {
+		this.showCount++;
 		this.el.removeClass('is-open');
 	}
 

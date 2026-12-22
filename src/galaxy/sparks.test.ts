@@ -64,6 +64,35 @@ test('while a note is lit, new sparks only use its links; notes that have not ap
 	});
 });
 
+test('a spark can be sent to any note, over and above the others, and says when it arrives', () => {
+	const traffic = new SparkTraffic([[0, 1]], 1, seededRandom(1));
+	run(traffic, 2);
+	traffic.only(1);
+	traffic.send(7, 5);
+	traffic.send(7, 6, 0.5);
+	const [first, second] = traffic.sparks.filter((spark) => spark.sent);
+	assert.deepEqual([first!.from, first!.to, second!.to], [7, 5, 6]);
+	const arrived: number[] = [];
+	let usual = 0;
+	for (let t = 0; t < 8; t += 1 / 60) {
+		arrived.push(...traffic.update(1 / 60));
+		usual = Math.max(usual, traffic.sparks.filter((spark) => !spark.sent).length);
+		if (t < 0.4) assert.equal(second!.progress, 0, 'the second one waits its turn');
+	}
+	assert.deepEqual(arrived, [5, 6], 'each once, in order');
+	assert.equal(usual, 1, 'the usual sparks carry on');
+	assert.ok(!traffic.sparks.some((spark) => spark.sent), 'and then they are gone');
+});
+
+test('there is a limit to how many sparks are sent at once, and none go to a note that has not appeared', () => {
+	const traffic = new SparkTraffic([], 0, seededRandom(1));
+	for (let i = 0; i < 50; i++) traffic.send(0, i);
+	assert.equal(traffic.sparks.length, SPARKS.mostSent);
+	traffic.allow((note) => note < 3);
+	assert.deepEqual(traffic.update(1 / 60), []);
+	assert.equal(traffic.sparks.length, 3);
+});
+
 test('without links there are no sparks', () => {
 	const traffic = new SparkTraffic([], 0, seededRandom(1));
 	run(traffic, 5);

@@ -6,12 +6,14 @@ import { nextGrouping, type Grouping } from './galaxy/grouping';
 import { layoutGalaxy } from './galaxy/layout';
 import { linkedNotes, linkPairs, type LinkPair } from './galaxy/links';
 import { appearanceOrder, timelapseSeconds, tourRoute } from './galaxy/modes';
+import { findNote, type GalaxyRequest } from './galaxy/request';
 import { Hud } from './hud';
 import { NotePanel } from './note-panel';
 import { addProject, galaxyPath } from './project/in-galaxy';
 import { partInfo } from './project/part-info';
 import type { Project } from './project/project';
 import { ProjectFolder } from './project/project-folder';
+import { notesUsedSince, type ProjectStatus } from './project/status';
 import { readGalaxy } from './read-vault';
 import { findMatches } from './search';
 import { SearchBox } from './search-box';
@@ -27,6 +29,12 @@ const SETTLE_MS = 350;
 
 /** How long the galaxy waits for the project folder before it opens without it, in ms. */
 const PROJECT_PATIENCE_MS = 1000;
+
+/** How long a link to a note waits for that note, which may have been made just now, in ms. */
+const REQUEST_PATIENCE_MS = 3000;
+
+/** The same for a spark to a note the project has just saved, in seconds. */
+const SPARK_PATIENCE = 10;
 
 const GROUPING_CAPTIONS: Record<Grouping, string> = {
 	folders: 'Grouped by folder',
@@ -70,6 +78,12 @@ export class GalaxyView extends ItemView {
 	/** The project folder that is being followed, if any, and what's in it. */
 	private folder: ProjectFolder | null = null;
 	private project: Project | null = null;
+	/** Until when the notes the project used have been seen, and the ones that still need a spark (by path, with when to give up). */
+	private usesSeen = Date.now() / 1000;
+	private readonly sparksDue = new Map<string, number>();
+	/** What a link asked for, until it can be shown, and when to give up on it. */
+	private request: GalaxyRequest | null = null;
+	private requestTimer: number | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -84,6 +98,41 @@ export class GalaxyView extends ItemView {
 		this.space?.applySettings(settings);
 		this.runSearch(); // lights up its matches again if the galaxy was redrawn
 		if (this.space && this.wantedFolder() !== (this.folder?.folder ?? '')) void this.followProject().then(() => this.showVault());
+	}
+
+	/** Does what a link asks for, as soon as that's possible. */
+	follow(request: GalaxyRequest): void {
+		this.forgetRequest();
+		this.request = request;
+		this.answerRequest();
+		if (!this.request) return;
+		this.requestTimer = window.setTimeout(() => {
+			const { request } = this;
+			this.forgetRequest();
+			if (request?.show === 'note') this.hud?.flash(`No note called “${request.note}”`);
+		}, REQUEST_PATIENCE_MS);
+	}
+
+	private forgetRequest(): void {
+		if (this.requestTimer !== null) window.clearTimeout(this.requestTimer);
+		this.requestTimer = null;
+		this.request = null;
+	}
+
+	/** Does what a link asked for, unless the vault hasn't been read yet or the note isn't there (yet). */
+	private answerRequest(): void {
+		const { request, galaxy, space } = this;
+		if (!request || !galaxy || !space) return;
+		const note = request.show === 'note' ? findNote(galaxy.notes, request.note) : null;
+		if (request.show === 'note' && note === null) return;
+		this.forgetRequest();
+		this.clearTheStage();
+		if (note !== null) {
+			space.flyTo(note);
+			this.showNote(note);
+		} else if (request.show === 'tour') this.toggleTour();
+		else if (request.show === 'time-lapse') this.toggleTimelapse();
+		else space.resetView();
 	}
 
 	getViewType(): string {
@@ -159,6 +208,7 @@ export class GalaxyView extends ItemView {
 	async onClose(): Promise<void> {
 		this.followVault.cancel();
 		this.followNote.cancel();
+		this.forgetRequest();
 		this.folder?.stop();
 		this.folder = null;
 		this.space?.dispose();
@@ -192,9 +242,14 @@ export class GalaxyView extends ItemView {
 		this.folder?.stop();
 		this.folder = null;
 		this.project = null;
+		this.showStatus(null);
 		const path = this.wantedFolder();
 		if (path === '') return;
-		const folder = new ProjectFolder(path, (project, changed) => this.showProject(project, changed));
+		const folder = new ProjectFolder(
+			path,
+			(project, changed) => this.showProject(project, changed),
+			(status) => this.showStatus(status),
+		);
 		this.folder = folder;
 		await Promise.race([folder.start(), new Promise((resolve) => window.setTimeout(resolve, PROJECT_PATIENCE_MS))]);
 	}
@@ -207,6 +262,30 @@ export class GalaxyView extends ItemView {
 		const notes = this.galaxy?.notes ?? [];
 		this.space?.pulse(new Set(notes.flatMap((note, i) => (paths.has(note.path) ? [i] : []))));
 		this.refreshPanel();
+	}
+
+	/** The project says what it's doing: its core shows that, and sends a spark to each note it has just used. */
+	private showStatus(status: ProjectStatus | null): void {
+		this.space?.setStatus(status);
+		for (const { path, time } of notesUsedSince(status, this.usesSeen)) {
+			this.usesSeen = time;
+			this.sparksDue.set(path, Date.now() / 1000 + SPARK_PATIENCE);
+		}
+		this.sendSparks();
+	}
+
+	/** Sends the sparks that are due. A note that was saved just now may not have a star yet: that one waits. */
+	private sendSparks(): void {
+		const { space, galaxy } = this;
+		if (!space || galaxy?.core === undefined) return;
+		const now = Date.now() / 1000;
+		const ready: number[] = [];
+		for (const [path, until] of this.sparksDue) {
+			const note = findNote(galaxy.notes, path);
+			if (note !== null && now <= until) ready.push(note);
+			if (note !== null || now > until) this.sparksDue.delete(path);
+		}
+		space.sendSparks(ready);
 	}
 
 	/** Reads the vault and shows it, with the project, unless nothing has changed since last time. */
@@ -224,6 +303,8 @@ export class GalaxyView extends ItemView {
 		this.totalsEl?.setText(totalsText(vault));
 		this.arrange(origins, true);
 		this.refreshPanel();
+		this.sendSparks();
+		this.answerRequest();
 	}
 
 	/** Shows the open note again after something changed, or closes the panel if the note is gone. */

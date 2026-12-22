@@ -31,6 +31,19 @@ Something you are making outside the vault can get its own small blue system jus
 
 The galaxy opens nothing in that folder but code and descriptions. Keys, logins, logs, saved data, hidden files and installed packages stay closed.
 
+## Links and live status
+
+Other programs can steer the galaxy with a link:
+
+| Link | What happens |
+|---|---|
+| `obsidian://galaxy-viewer?note=Home` | Flies to a note (its name or path) and shows it |
+| `obsidian://galaxy-viewer?show=tour` | Starts the auto tour |
+| `obsidian://galaxy-viewer?show=time-lapse` | Plays the time-lapse |
+| `obsidian://galaxy-viewer?show=all` | Goes back to the whole galaxy |
+
+A project that runs, like a voice assistant, can also say what it's doing in a small file called `galaxy.json` in its folder. Its blue core then shows whether it's asleep, listening, working or talking, and a blue spark flies to every note it uses. `DESIGN.md` describes the file.
+
 ## Develop
 
 1. `npm install` (once)

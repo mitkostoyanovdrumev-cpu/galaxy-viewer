@@ -27,8 +27,11 @@ const TAIL_PIECES = 28;
 /** The size of a spark's dot, in galaxy units, and the smallest it gets on screen, in pixels. */
 const DOT = { size: 1.5, minPixels: 4.5 };
 
-/** How bright sparks are: normally, and when something else is being pointed out. */
-const STRENGTH = { normal: 0.75, dimmed: 0.12 };
+/** How bright sparks are: normally, when something else is being pointed out, and when they were sent on purpose. */
+const STRENGTH = { normal: 0.75, dimmed: 0.12, sent: 2 };
+
+/** How much bigger the dot of a spark is that was sent on purpose. */
+const SENT_SIZE = 2.4;
 
 /** Near the black hole, sparks glow orange; further out than this they are white. */
 const WARM = { within: 110, until: 230 };
@@ -156,10 +159,11 @@ export class SparkTrails {
 		let shown = 0;
 
 		for (const spark of sparks) {
+			if (spark.delay) continue; // it hasn't set off yet
 			const from = placeOf(spark.from);
 			const to = placeOf(spark.to);
 			if (!from || !to) continue;
-			const strength = lit(spark) ? STRENGTH.normal : STRENGTH.dimmed;
+			const strength = spark.sent ? STRENGTH.sent : lit(spark) ? STRENGTH.normal : STRENGTH.dimmed;
 			const tint = blue(spark) ? 1 : 0;
 			const head = Math.min(1, spark.progress);
 			const end = Math.max(0, spark.progress - SPARKS.tail);
@@ -183,7 +187,7 @@ export class SparkTrails {
 			const leaving = Math.min(1, spark.progress / 0.08);
 			dotPlaces.setXYZ(shown, ...before);
 			dotTints.setX(shown, tint);
-			dotSizes.setX(shown, 1 + 1.6 * Math.sin(Math.PI * Math.min(1, arrived * 1.4)));
+			dotSizes.setX(shown, (spark.sent ? SENT_SIZE : 1) * (1 + 1.6 * Math.sin(Math.PI * Math.min(1, arrived * 1.4))));
 			dotStrengths.setX(shown, strength * 1.3 * leaving * (1 - arrived) ** 2);
 			shown++;
 		}

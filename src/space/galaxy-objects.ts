@@ -23,12 +23,13 @@ import { makeDust } from '../galaxy/dust';
 import { LAYOUT, starPosition, starScaleFor, type GalaxyLayout, type StarPlacement } from '../galaxy/layout';
 import { linkedNotes, linkFaintness, linkPairs, type LinkPair } from '../galaxy/links';
 import { appearanceOrder } from '../galaxy/modes';
-import { SparkTraffic, sparkLimit } from '../galaxy/sparks';
+import { SPARKS, SparkTraffic, sparkLimit, type Spark } from '../galaxy/sparks';
 import type { Quality } from '../settings';
 import { BEHIND_HOLE, BlackHole } from './black-hole';
 import { bothSides, sideUniform, SIDES } from './both-sides';
 import type { Point } from './camera-rig';
 import type { ScreenPoint } from './picking';
+import type { CoreMood } from './core-mood';
 import { PROJECT_BLUE, ProjectSystem } from './project-system';
 import { SparkTrails } from './spark-trails';
 
@@ -49,6 +50,9 @@ const ALL_SHOWN = 1e9;
 
 /** How quickly the light of a star that has just changed dies away, per second. */
 const PULSE_FADE = 0.7;
+
+/** The time between two sparks that are sent together, in seconds. */
+const SENT_GAP = 0.35;
 
 /** Before any pulse: long enough ago to be dark. */
 const NO_PULSE = -1e4;
@@ -98,6 +102,10 @@ const ORBITING = /* glsl */ `
 	float pulse() {
 		return exp(-max(uClock - aPulse, 0.0) * ${PULSE_FADE});
 	}
+	// Whatever the project lights up is blue, also a note's star; it turns white again as the light dies away.
+	float tintNow(float tint) {
+		return max(tint, min(1.0, 1.5 * pulse()));
+	}
 `;
 
 /**
@@ -125,12 +133,14 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 	${SIDES}
 
 	void main() {
-		vTint = aTint;
+		vTint = tintNow(aTint);
+		// Notes are bigger stars than the project's files, so they need less to stand out.
+		float pulsing = pulse() * mix(0.55, 1.0, aTint);
 		vec3 position = currentPlace();
 		vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
 		gl_Position = projectionMatrix * viewPosition;
 		// The hovered star, or the first match of a search, grows a little.
-		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering + flash() + 1.6 * pulse();
+		float grow = 1.0 + 0.5 * step(1.5, aHighlight) * uHovering + flash() + 1.6 * pulsing;
 		gl_PointSize = max(aSize * grow * uSpriteScale * uScale / -viewPosition.z, uMinPixels);
 		if (isOnOtherSide(position)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // off the screen
 
@@ -142,7 +152,7 @@ const ORBITING_POINTS_VERTEX = /* glsl */ `
 		// While highlighting, the lit stars stay bright and the rest dim.
 		vBrightness *= mix(1.0, aHighlight > 0.5 ? 1.3 : 0.3, uHovering);
 		vBrightness *= uGalaxyBrightness * uFade * appeared() * (1.0 + flash()) * seenPastHole(position);
-		vBrightness += 1.6 * pulse() * uGalaxyBrightness * seenPastHole(position);
+		vBrightness += 1.6 * pulsing * uGalaxyBrightness * seenPastHole(position);
 	}
 `;
 
@@ -161,7 +171,7 @@ const LINK_VERTEX = /* glsl */ `
 	varying float vTint;
 	varying vec3 vPlace;
 	void main() {
-		vTint = aTint;
+		vTint = tintNow(aTint);
 		vLit = uHovering * aHighlight;
 		vPlace = currentPlace();
 		gl_Position = projectionMatrix * modelViewMatrix * vec4(vPlace, 1.0);
@@ -242,6 +252,10 @@ export interface GalaxyOptions {
 	fadeIn: boolean;
 	/** Where the clock of the galaxy shown before had got to, so nothing jumps. */
 	clock: number;
+	/** What the project is doing, kept up to date by the scene. */
+	mood: CoreMood;
+	/** Sparks that were sent in the galaxy shown before and are still on their way. */
+	sparks: readonly Spark[];
 }
 
 export class GalaxyObjects {
@@ -347,7 +361,8 @@ export class GalaxyObjects {
 		const limit = sparkLimit(this.pairs.length);
 		this.traffic = new SparkTraffic(this.pairs, limit);
 		this.traffic.allow((note) => note === layout.home || this.order[note]! < this.shown);
-		this.trails = new SparkTrails(Math.max(1, limit), options.brightness, this.cameraPosition);
+		this.traffic.sparks.push(...options.sparks);
+		this.trails = new SparkTrails(limit + SPARKS.mostSent, options.brightness, this.cameraPosition);
 		this.disposables.push(this.trails);
 		this.group.add(this.trails.group);
 	}
@@ -384,7 +399,7 @@ export class GalaxyObjects {
 		if (core !== undefined && middle) {
 			const shown = Math.min(1, Math.max(0, this.shown - this.order[core]!));
 			const pulse = Math.exp(-Math.max(0, this.clock - this.lastPulse) * PULSE_FADE);
-			this.project?.update(middle, this.clock, shown, pulse, this.projectDimmed);
+			this.project?.update(middle, this.clock, shown, pulse, this.projectDimmed, this.options.mood);
 		}
 		this.trails.update(
 			this.traffic.sparks,
@@ -410,10 +425,23 @@ export class GalaxyObjects {
 	advance(seconds: number, galaxySeconds: number): void {
 		this.clock += seconds;
 		this.moved = Math.min(1, this.moved + seconds / REGROUP_SECONDS);
-		this.traffic.update(seconds, (a, b) => {
+		const reached = this.traffic.update(seconds, (a, b) => {
 			const [from, to] = [this.placeNow(a, galaxySeconds), this.placeNow(b, galaxySeconds)];
 			return from && to ? Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]) : 0;
 		});
+		this.pulse(new Set(reached));
+	}
+
+	/** Sends a spark from the project's core to each of these notes, one after the other. */
+	sendSparks(notes: readonly number[]): void {
+		const core = this.layout.project?.core;
+		if (core === undefined) return;
+		notes.forEach((note, i) => this.traffic.send(core, note, i * SENT_GAP));
+	}
+
+	/** The sparks that were sent and are still on their way. */
+	get sentSparks(): readonly Spark[] {
+		return this.traffic.sparks.filter((spark) => spark.sent);
 	}
 
 	/** How far along the way the stars are, starting and stopping gently. */
